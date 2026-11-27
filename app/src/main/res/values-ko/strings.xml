@@ -145,4 +145,12 @@
     <string name="phone_perm_denied">허용하지 않아도 괜찮습니다. 번호를 말하면 다이얼에 입력해 드립니다.</string>
     <string name="phone_perm_title">전화에 필요한 권한</string>
     <string name="phone_perm_go">허용</string>
+    <!-- 특수 권한: 필요할 때 묻고, 거절해도 다음에 다시 묻습니다 -->
+    <string name="perm_title">권한이 필요합니다</string>
+    <string name="perm_dnd_message">방해 금지 모드를 바꾸려면 알림 정책 접근 권한이 필요합니다. 허용하면 알림을 실제로 끌 수 있습니다(지금은 볼륨만 낮출 수 있습니다). 설정에서 HardlySeek 스위치를 켜 주세요.</string>
+    <string name="perm_write_message">화면 밝기, 자동 회전, 화면 꺼짐 시간을 바꾸려면 시스템 설정 수정 권한이 필요합니다. 허용하면 매번 설정에 들어가지 않고 바로 바꿀 수 있습니다.</string>
+    <string name="perm_go">설정 열기</string>
+    <string name="perm_later">나중에</string>
+    <string name="perm_open_failed">설정 화면을 열 수 없습니다. 시스템 설정에서 직접 찾아 주세요.</string>
+    <string name="perm_granted">권한이 허용되었습니다. 다시 말씀해 주세요.</string>
 </resources>

@@ -6,11 +6,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.MediaStore
-import android.provider.Settings
 import com.example.voiceassistant.bus.BusArgs
 import com.example.voiceassistant.bus.BusReply
 import com.example.voiceassistant.bus.Supply
 import com.example.voiceassistant.service.ScreenCapture
+import com.example.voiceassistant.im.ImAccessibilityService
 import com.example.voiceassistant.service.UiLaunch
 
 /**
@@ -44,7 +44,10 @@ class SystemSupply(
     private val clipboard: ClipboardManager?
         get() = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
-    val all: List<Supply> = listOf(screenshot(), clipboardSupply(), dnd(), camera())
+    val all: List<Supply> = listOf(
+        screenshot(), clipboardSupply(), dnd(), camera(),
+        lockScreen(), globalAction(), storage(), deviceInfo(), vibrate()
+    )
 
     // ------------------------------------------------------------------ 截屏
 
@@ -150,19 +153,14 @@ class SystemSupply(
          */
         private fun switchTo(manager: NotificationManager, on: Boolean): BusReply {
             if (!manager.isNotificationPolicyAccessGranted) {
-                val opened = UiLaunch.open(
-                    app,
-                    Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
-                )
-                val hint = if (opened) {
-                    "已经打开了授权页，找到本应用打开开关就行。"
-                } else {
-                    "到系统设置的「勿扰权限」里给本应用打开开关。"
-                }
+                /*
+                 * 不在这里自己跳页：把「缺哪个权限」交回去，界面统一弹一次说明，
+                 * 用户点了「去开启」才跳。这样「拒绝过」的情况下，他下次再要这个功能，
+                 * 还是会再被问一次——而不是得到一个看不懂的失败。
+                 */
                 return BusReply.fail(
-                    "改勿扰需要「勿扰权限」，现在还没给。$hint" +
-                        "（开了之后说一句「开勿扰」我就能直接切。）",
-                    "need_policy" to "true"
+                    "改勿扰需要「勿扰权限」，现在还没给。",
+                    "need_permission" to "dnd"
                 )
             }
 
@@ -185,7 +183,10 @@ class SystemSupply(
 
         private fun describe(manager: NotificationManager): BusReply {
             if (!manager.isNotificationPolicyAccessGranted) {
-                return BusReply.fail("还查不了：改勿扰需要「勿扰权限」，现在没给。")
+                return BusReply.fail(
+                    "还查不了：改勿扰需要「勿扰权限」，现在没给。",
+                    "need_permission" to "dnd"
+                )
             }
             val label = when (manager.currentInterruptionFilter) {
                 NotificationManager.INTERRUPTION_FILTER_NONE -> "勿扰开着，所有通知都不响"
@@ -219,6 +220,205 @@ class SystemSupply(
             }
         }
     }
+
+    // ------------------------------------------------------------------ 锁屏
+
+    /**
+     * 锁屏。
+     *
+     * 走无障碍的 `GLOBAL_ACTION_LOCK_SCREEN`（API 28+）：这是普通应用**唯一**能锁屏的
+     * 合规途径，不需要设备管理员、不需要 root。代价是要读屏能力在线。
+     *
+     * 锁完用 `KeyguardManager.isKeyguardLocked` 复核——`performGlobalAction` 返回 true
+     * 只代表「动作发出去了」，不代表屏幕真的锁上了。
+     */
+    private fun lockScreen(): Supply = object : Supply {
+        override val name = "system/lock_screen"
+        override val summary = "立刻锁屏。需要读屏能力在线。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val service = ImAccessibilityService.instance
+                ?: return BusReply.fail("锁屏要用读屏能力，现在没连上，锁不了。")
+
+            val sent = runCatching {
+                service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN)
+            }.getOrDefault(false)
+            if (!sent) return BusReply.fail("系统没接受锁屏动作。")
+
+            // 给它一点时间真的锁上
+            val keyguard = app.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            repeat(6) {
+                if (keyguard?.isKeyguardLocked == true) return BusReply.ok("锁上了。")
+                Thread.sleep(150)
+            }
+            return BusReply.fail("动作发出去了，但屏幕好像没锁上，你按一下电源键试试。")
+        }
+    }
+
+    // ------------------------------------------------------------------ 全局动作
+
+    /**
+     * 系统级导航动作：回桌面、返回、最近任务、下拉通知栏、快捷设置、电源菜单。
+     *
+     * 「工序」里很好用：比如「看完这个回到桌面」= 一次 HOME。
+     * 但注意「返回」是**发给当前前台应用**的，我们自己不在前台时才有效。
+     */
+    private fun globalAction(): Supply = object : Supply {
+        override val name = "system/global_action"
+        override val summary =
+            "系统级动作。参数 action：home（回桌面）/ back（返回）/ recents（最近任务）/" +
+                "notifications（下拉通知栏）/ quick_settings（快捷设置）/ power_menu（关机菜单）。" +
+                "需要读屏能力在线。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val service = ImAccessibilityService.instance
+                ?: return BusReply.fail("这个动作要用读屏能力，现在没连上。")
+
+            val (code, label) = when (args.str("action")) {
+                "home", "桌面", "回桌面" -> GLOBAL_HOME to "回桌面"
+                "back", "返回" -> GLOBAL_BACK to "返回"
+                "recents", "最近任务", "多任务" -> GLOBAL_RECENTS to "最近任务"
+                "notifications", "通知栏", "下拉通知" -> GLOBAL_NOTIFICATIONS to "通知栏"
+                "quick_settings", "快捷设置", "控制中心" -> GLOBAL_QUICK to "快捷设置"
+                "power_menu", "关机菜单", "关机" -> GLOBAL_POWER to "电源菜单"
+                else -> return BusReply.fail("要执行哪个动作？回桌面、返回、最近任务，还是通知栏？")
+            }
+
+            val sent = runCatching { service.performGlobalAction(code) }.getOrDefault(false)
+            if (!sent) return BusReply.fail("系统没接受「$label」这个动作。")
+
+            return BusReply.ok("已经$label。")
+        }
+    }
+
+    private val GLOBAL_HOME = android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME
+    private val GLOBAL_BACK = android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK
+    private val GLOBAL_RECENTS = android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_RECENTS
+    private val GLOBAL_NOTIFICATIONS = android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+    private val GLOBAL_QUICK = android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+    private val GLOBAL_POWER = android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_POWER_DIALOG
+
+    // ------------------------------------------------------------------ 存储
+
+    private fun storage(): Supply = object : Supply {
+        override val name = "system/storage"
+        override val summary = "看手机存储还剩多少。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val info = runCatching {
+                val stat = android.os.StatFs(android.os.Environment.getDataDirectory().absolutePath)
+                Triple(stat.availableBytes, stat.totalBytes, stat.blockSizeLong)
+            }.getOrNull() ?: return BusReply.fail("读不到存储信息。")
+
+            val (free, total, block) = info
+            if (block <= 0 || total <= 0) return BusReply.fail("读不到存储信息。")
+
+            val freeGb = free.toDouble() / GB
+            val totalGb = total.toDouble() / GB
+            val percent = (free * 100.0 / total).toInt()
+
+            val tail = when {
+                percent < 10 -> "空间不多了，该清一清了。"
+                percent < 20 -> "还有点紧，注意别塞满。"
+                else -> ""
+            }
+            return BusReply.ok(
+                "还剩 ${oneDecimal(freeGb)} GB，总共 ${oneDecimal(totalGb)} GB，大约 $percent%。$tail",
+                "free_gb" to oneDecimal(freeGb)
+            )
+        }
+    }
+
+    // ------------------------------------------------------------------ 设备信息
+
+    /**
+     * 设备信息。
+     *
+     * 这些是排障时最常被问的（「我用的是什么系统」「内存还剩多少」），
+     * 以前只能让用户自己去设置里翻。全部只读，不需要任何权限。
+     */
+    private fun deviceInfo(): Supply = object : Supply {
+        override val name = "system/device_info"
+        override val summary =
+            "看设备信息：型号、系统版本、运行内存、开机多久。参数 kind 可选 model / os / memory / uptime，默认全说。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val model = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+            val os = "Android ${android.os.Build.VERSION.RELEASE}（SDK ${android.os.Build.VERSION.SDK_INT}）"
+            val memory = runCatching {
+                val am = app.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                val mi = android.app.ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                "${oneDecimal(mi.availMem.toDouble() / GB)} GB 可用 / " +
+                    "${oneDecimal(mi.totalMem.toDouble() / GB)} GB 总共"
+            }.getOrNull()
+            val uptime = runCatching {
+                val minutes = android.os.SystemClock.elapsedRealtime() / 60_000
+                when {
+                    minutes < 60 -> "$minutes 分钟"
+                    minutes < 60 * 24 -> "${minutes / 60} 小时"
+                    else -> "${minutes / (60 * 24)} 天"
+                }
+            }.getOrNull()
+
+            val text = when (args.str("kind")) {
+                "model" -> "这台手机是 $model。"
+                "os" -> "系统是 $os。"
+                "memory" -> memory ?: return BusReply.fail("读不到内存信息。")
+                "uptime" -> uptime?.let { "已经开机 $it。" } ?: return BusReply.fail("读不到开机时间。")
+                else -> buildString {
+                    append("这台是 $model，$os")
+                    memory?.let { append("，内存 $it") }
+                    uptime?.let { append("，已开机 $it") }
+                    append("。")
+                }
+            }
+            return BusReply.ok(text)
+        }
+    }
+
+    // ------------------------------------------------------------------ 震动
+
+    /**
+     * 震动一下。
+     *
+     * 主要用途是「确认」：在不方便看屏幕、又不想出声的场合，
+     * 震一下比念一句更合适（比如开会时让它记个待办）。
+     */
+    private fun vibrate(): Supply = object : Supply {
+        override val name = "system/vibrate"
+        override val summary = "震动一下。参数 ms 是时长（默认 600 毫秒）。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val manager = app.getSystemService(Context.VIBRATOR_MANAGER_SERVICE)
+                    as? android.os.VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                app.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+            } ?: return BusReply.fail("这台设备没有震动马达。")
+
+            if (!vibrator.hasVibrator()) return BusReply.fail("这台设备没有震动马达。")
+
+            val ms = (args.int("ms") ?: 600).coerceIn(50, 3000).toLong()
+            val ok = runCatching {
+                vibrator.vibrate(
+                    android.os.VibrationEffect.createOneShot(
+                        ms,
+                        android.os.VibrationEffect.DEFAULT_AMPLITUDE
+                    )
+                )
+            }.isSuccess
+            return if (ok) BusReply.ok("震了一下。") else BusReply.fail("震动没生效。")
+        }
+    }
+
+    /** 1 GB 对应的字节数，存储和内存都用它 */
+    private val GB = 1024.0 * 1024 * 1024
+
+    private fun oneDecimal(value: Double): String =
+        String.format(java.util.Locale.US, "%.1f", value)
 
     private companion object {
         /** 剪贴板别塞超大文本：超过这个量，粘贴进聊天框常常会卡 */

@@ -6,6 +6,7 @@ import com.example.voiceassistant.bus.Supply
 import com.example.voiceassistant.core.LlmBridge
 import com.example.voiceassistant.data.JsonLite
 import com.example.voiceassistant.nlu.Calc
+import com.example.voiceassistant.nlu.UnitConvert
 import java.net.URLEncoder
 import java.time.LocalDateTime
 
@@ -23,7 +24,15 @@ import java.time.LocalDateTime
  */
 class ToolSupply(
     private val llm: LlmBridge,
-    private val now: () -> LocalDateTime = { LocalDateTime.now() }
+    private val now: () -> LocalDateTime = { LocalDateTime.now() },
+    /**
+     * 随机源。
+     *
+     * 单独传进来只为一件事：单测里能钉住结果。生产上就是普通 `Random()`，
+     * 但「掷骰子」这种东西如果不可复现，测试就只能断言「结果在 1~6 之间」，
+     * 那等于没测。
+     */
+    private val random: java.util.Random = java.util.Random()
 ) {
 
     /**
@@ -36,7 +45,8 @@ class ToolSupply(
     @Volatile
     private var lastCity: String? = null
 
-    val all: List<Supply> = listOf(calc(), time(), translate(), weather())
+    val all: List<Supply> =
+        listOf(calc(), time(), translate(), weather(), unitConvert(), daysUntil(), random())
 
     // ------------------------------------------------------------------ 计算
 
@@ -126,6 +136,126 @@ class ToolSupply(
             lastCity = city
             return BusReply.ok(fallback)
         }
+    }
+
+    // ------------------------------------------------------------------ 单位换算
+
+    /**
+     * 单位换算。
+     *
+     * 换算本身是纯乘除，本地算：准、快、不花钱。模型虽然也会，
+     * 但「3 英里是多少公里」这种它偶尔会错一位小数，而用户没法自己校验。
+     */
+    private fun unitConvert(): Supply = object : Supply {
+        override val name = "tool/unit_convert"
+        override val summary =
+            "单位换算。参数 value 是数值，from / to 是两个单位（中文或英文都认）：" +
+                "长度、重量、面积、体积、存储、时间、速度、温度。" +
+                "例如 value=3、from=公里、to=米。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val value = args.num("value") ?: return BusReply.fail("要换算多少？")
+            val from = args.str("from") ?: return BusReply.fail("从哪个单位换？")
+            val to = args.str("to") ?: return BusReply.fail("换成哪个单位？")
+
+            val result = UnitConvert.convert(value, from, to)
+                ?: return BusReply.fail(
+                    if (!UnitConvert.known(from) || !UnitConvert.known(to)) {
+                        "「$from」或「$to」我不认识，换个说法试试。"
+                    } else {
+                        "「$from」和「$to」不是一类单位，换不了。"
+                    }
+                )
+
+            val shownFrom = UnitConvert.format(value)
+            val shown = UnitConvert.format(result.value)
+            return BusReply.ok("$shownFrom $from = $shown $to。", "value" to shown)
+        }
+    }
+
+    // ------------------------------------------------------------------ 还有几天
+
+    /**
+     * 距离某天还有几天。
+     *
+     * 「离元旦还有几天」是最典型的用法：模型算日期差经常差一天（今天算不算、闰年、跨月），
+     * 而这题在本地就是一次 `ChronoUnit.DAYS.between`，没有任何出错空间。
+     */
+    private fun daysUntil(): Supply = object : Supply {
+        override val name = "tool/days_until"
+        override val summary = "算距离某个日期还有几天。参数 date 是 yyyy-MM-dd。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val raw = args.str("date") ?: return BusReply.fail("要算哪一天？")
+
+            val target = runCatching { java.time.LocalDate.parse(raw.trim()) }.getOrNull()
+                ?: return BusReply.fail("日期没看懂，需要 yyyy-MM-dd 这样的格式。")
+
+            val today = now().toLocalDate()
+            val days = java.time.temporal.ChronoUnit.DAYS.between(today, target)
+            val label = "${target.monthValue} 月 ${target.dayOfMonth} 日（${weekdayOf(target)}）"
+
+            val text = when {
+                days > 0 -> "离 $label 还有 $days 天。"
+                days == 0L -> "就是今天，$label。"
+                else -> "$label 已经过去 ${-days} 天了。"
+            }
+            return BusReply.ok(text, "days" to days.toString())
+        }
+    }
+
+    // ------------------------------------------------------------------ 随机
+
+    /**
+     * 掷骰子 / 抛硬币 / 随机数。
+     *
+     * 这类「给我个随机结果」的请求交给模型时，它有两种坏做法：
+     * 一是自己「想」一个（看起来随机，实际上每次都差不多），
+     * 二是干脆拒绝（「我无法产生真正的随机」）。本地 `Random` 反而更诚实。
+     */
+    private fun random(): Supply = object : Supply {
+        override val name = "tool/random"
+        override val summary =
+            "掷骰子、抛硬币、取随机数。参数 kind：dice（默认，可配 times 次数、sides 面数）/" +
+                "coin / number（配 min、max）。"
+
+        override fun invoke(args: BusArgs): BusReply = when (args.str("kind")) {
+            "coin", "硬币" -> BusReply.ok("硬币是${if (random.nextBoolean()) "正面" else "反面"}。")
+
+            "number", "数字" -> {
+                val min = args.int("min") ?: 1
+                val max = args.int("max") ?: 100
+                if (max < min) {
+                    BusReply.fail("范围不对：最大值比最小值还小。")
+                } else {
+                    BusReply.ok("${min + random.nextInt(max - min + 1)}。")
+                }
+            }
+
+            else -> {
+                val sides = (args.int("sides") ?: 6).coerceIn(2, 1000)
+                val times = (args.int("times") ?: 1).coerceIn(1, 20)
+                val rolls = (1..times).map { 1 + random.nextInt(sides) }
+                if (times == 1) {
+                    BusReply.ok("掷出了 ${rolls.first()} 点。", "value" to rolls.first().toString())
+                } else {
+                    BusReply.ok(
+                        "${times} 个${sides}面骰子：${rolls.joinToString("、")}，合计 ${rolls.sum()}。",
+                        "value" to rolls.joinToString(",")
+                    )
+                }
+            }
+        }
+    }
+
+    private fun weekdayOf(date: java.time.LocalDate): String = when (date.dayOfWeek.value) {
+        1 -> "周一"
+        2 -> "周二"
+        3 -> "周三"
+        4 -> "周四"
+        5 -> "周五"
+        6 -> "周六"
+        else -> "周日"
     }
 
     /** 走 open-meteo（免 key），成功返回一句人话，任何一步失败返回 null */

@@ -141,6 +141,25 @@ class AiTools(private val bus: ServiceBus) {
       "action":{"type":"string","enum":["on","off","connect"],"description":"开、关，或去配对"}
     },"required":["action"]}}},
   {"type":"function","function":{
+    "name":"device_rotation",
+    "description":"自动旋转屏幕。用户说「打开自动旋转」「锁定屏幕方向」「别转了」时调用。注意这是系统的「自动旋转」开关，不是锁死某个方向。",
+    "parameters":{"type":"object","properties":{
+      "action":{"type":"string","enum":["on","off","query"],"description":"打开 / 关闭 / 查询"}
+    },"required":["action"]}}},
+  {"type":"function","function":{
+    "name":"device_screen_timeout",
+    "description":"自动息屏时间。用户说「屏幕一直亮着别黑」「三分钟后息屏」时调用。seconds 是秒数，范围 15~1800。",
+    "parameters":{"type":"object","properties":{
+      "seconds":{"type":"number","description":"多少秒后息屏，例如 300 表示 5 分钟"},
+      "action":{"type":"string","enum":["query"],"description":"只查当前值"}
+    }}}},
+  {"type":"function","function":{
+    "name":"device_auto_brightness",
+    "description":"自动亮度开关。用户说「打开自动亮度」「别自动调亮度」时调用。",
+    "parameters":{"type":"object","properties":{
+      "action":{"type":"string","enum":["on","off","query"],"description":"打开 / 关闭 / 查询"}
+    },"required":["action"]}}},
+  {"type":"function","function":{
     "name":"phone_call",
     "description":"打电话。用户说「打电话给妈妈」「拨 138…」时调用。姓名会去通讯录查；重名会失败并给出候选，这时要问用户是哪一位，绝不能自己挑一个打过去。没给通讯录权限时也会失败，照实说。",
     "parameters":{"type":"object","properties":{
@@ -212,6 +231,30 @@ class AiTools(private val bus: ServiceBus) {
       "city":{"type":"string","description":"城市名，例如「杭州」"}
     }}}},
   {"type":"function","function":{
+    "name":"tool_unit_convert",
+    "description":"单位换算。长度、重量、面积、体积、存储、时间、速度、温度都能换。用户说「3 公里是多少米」「100 华氏度是多少度」时调用，不要自己心算。",
+    "parameters":{"type":"object","properties":{
+      "value":{"type":"number","description":"数值"},
+      "from":{"type":"string","description":"原单位，例如 公里 / 英里 / 斤 / 摄氏度"},
+      "to":{"type":"string","description":"目标单位，例如 米 / 公里 / 千克 / 华氏度"}
+    },"required":["value","from","to"]}}},
+  {"type":"function","function":{
+    "name":"tool_days_until",
+    "description":"算距离某天还有几天。用户问「离元旦还有几天」「到 2027-01-01 还有多少天」时调用，不要自己推算日期。",
+    "parameters":{"type":"object","properties":{
+      "date":{"type":"string","description":"目标日期，格式 yyyy-MM-dd"}
+    },"required":["date"]}}},
+  {"type":"function","function":{
+    "name":"tool_random",
+    "description":"掷骰子、抛硬币、取随机数。用户说「掷个骰子」「抛硬币」「来个 1 到 100 的随机数」时调用。不要自己编一个随机结果。",
+    "parameters":{"type":"object","properties":{
+      "kind":{"type":"string","enum":["dice","coin","number"],"description":"默认 dice"},
+      "times":{"type":"number","description":"掷几个骰子，默认 1"},
+      "sides":{"type":"number","description":"骰子面数，默认 6"},
+      "min":{"type":"number","description":"随机数下限"},
+      "max":{"type":"number","description":"随机数上限"}
+    }}}},
+  {"type":"function","function":{
     "name":"study_word_query",
     "description":"查一个英语单词：中文意思、词性、搭配、例句。用户问「XX 是什么意思」「XX 用英语怎么说」时调用。",
     "parameters":{"type":"object","properties":{
@@ -268,11 +311,48 @@ class AiTools(private val bus: ServiceBus) {
     "description":"打开相机拍照。用户说「拍张照」「照相」时调用。快门要用户自己按，你不能代替他拍，也别声称已经拍好了。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
+    "name":"system_lock_screen",
+    "description":"锁屏。用户说「锁屏」「把屏幕锁上」时调用。需要读屏能力在线，没在线会失败，照实说。",
+    "parameters":{"type":"object","properties":{}}}},
+  {"type":"function","function":{
+    "name":"system_global_action",
+    "description":"系统级动作：回桌面、最近任务、下拉通知栏、快捷设置、电源菜单。用户说「回到桌面」「打开通知栏」时调用。注意这里面没有「返回」。",
+    "parameters":{"type":"object","properties":{
+      "action":{"type":"string","enum":["home","recents","notifications","quick_settings","power_menu"],"description":"要执行的动作"}
+    },"required":["action"]}}},
+  {"type":"function","function":{
+    "name":"system_storage",
+    "description":"看手机存储还剩多少。用户问「还有多少空间」「存储够不够」时调用。",
+    "parameters":{"type":"object","properties":{}}}},
+  {"type":"function","function":{
+    "name":"system_device_info",
+    "description":"设备信息：型号、系统版本、运行内存、开机时长。用户问「我这是什么手机」「内存多大」「开了多久」时调用。",
+    "parameters":{"type":"object","properties":{
+      "kind":{"type":"string","enum":["model","os","memory","uptime"],"description":"不给就全说"}
+    }}}},
+  {"type":"function","function":{
+    "name":"system_vibrate",
+    "description":"震动一下。用户说「震一下」「给我个震动反馈」时调用。",
+    "parameters":{"type":"object","properties":{
+      "ms":{"type":"number","description":"时长毫秒，默认 600"}
+    }}}},
+  {"type":"function","function":{
     "name":"msg_query_history",
     "description":"查我们最近的对话。用户问「我上一条跟你说的什么」时调用。只能读本应用里的对话，读不到微信/QQ 的聊天记录。",
     "parameters":{"type":"object","properties":{
       "count":{"type":"number","description":"要几条，默认 5"}
-    }}}}
+    }}}},
+  {"type":"function","function":{
+    "name":"routine_run",
+    "description":"执行场景：一句话做完一串操作。name 取 睡觉 / 起床 / 出门 / 专注 / 回家 / 找手机 / 会议。用户说「睡觉模式」「我要睡了」「出门」「手机在哪」时调用，不要一个个去调音量/勿扰这些单项工具。destination 可选，给「出门」用。",
+    "parameters":{"type":"object","properties":{
+      "name":{"type":"string","enum":["睡觉","起床","出门","专注","回家","找手机","会议"],"description":"场景名"},
+      "destination":{"type":"string","description":"出门模式导航到哪儿，默认「公司」"}
+    },"required":["name"]}}},
+  {"type":"function","function":{
+    "name":"routine_list",
+    "description":"列出有哪些场景可用。用户问「有哪些模式」「你能一次性帮我做哪些事」时调用。",
+    "parameters":{"type":"object","properties":{}}}}
 ]
 """.trimIndent()
     }

@@ -145,4 +145,12 @@
     <string name="phone_perm_denied">許可しなくても大丈夫です。番号を言えばダイヤルに入力します。</string>
     <string name="phone_perm_title">電話に必要な権限</string>
     <string name="phone_perm_go">許可する</string>
+    <!-- 特殊権限：必要になったときだけ確認し、拒否されても次にまた聞く -->
+    <string name="perm_title">権限が必要です</string>
+    <string name="perm_dnd_message">おやすみモードの切り替えには通知ポリシーへのアクセス権限が必要です。許可すると通知を実際に止められます（今は音量を下げることしかできません）。設定で HardlySeek のスイッチをオンにしてください。</string>
+    <string name="perm_write_message">画面の明るさ・自動回転・画面オフ時間の変更にはシステム設定の変更権限が必要です。許可すると毎回設定を開かずに直接切り替えられます。</string>
+    <string name="perm_go">設定を開く</string>
+    <string name="perm_later">あとで</string>
+    <string name="perm_open_failed">設定画面を開けませんでした。システム設定から手動で探してください。</string>
+    <string name="perm_granted">権限を許可しました。もう一度言ってください。</string>
 </resources>

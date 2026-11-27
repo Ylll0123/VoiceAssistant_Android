@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import android.content.res.ColorStateList
 import android.graphics.RenderEffect
@@ -46,6 +48,7 @@ import com.example.voiceassistant.provider.DeviceSupply
 import com.example.voiceassistant.provider.GenSupply
 import com.example.voiceassistant.provider.MsgSupply
 import com.example.voiceassistant.provider.PhoneSupply
+import com.example.voiceassistant.provider.RoutineSupply
 import com.example.voiceassistant.provider.SystemSupply
 import com.example.voiceassistant.provider.ScheduleSupply
 import com.example.voiceassistant.provider.StudySupply
@@ -181,6 +184,9 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
      */
     @Volatile
     private var lastInstruction: String? = null
+
+    /** 刚请求过的特殊权限页；回来时要确认用户到底开没开 */
+    private var pendingPermission: String? = null
 
     private val networkListener = NetworkState.Listener { isOnline ->
         online = isOnline
@@ -370,6 +376,14 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
             )
             registerAll(*msgSupply.all.toTypedArray())
         }
+
+        /*
+         * 场景编排最后挂：它要调用上面这些服务，得先看见整张表。
+         * 传闭包而不是 ServiceBus 实例，是因为总线正在构造中，直接引用会绕成环。
+         */
+        bus.registerAll(
+            *RoutineSupply(call = { service, args -> bus.call(service, args) }).all.toTypedArray()
+        )
 
         aiTools = AiTools(bus)
         ai = AiChat(aiTools, config = { cloudConfig })
@@ -683,6 +697,16 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
 
     // ------------------------------------------------------------------ 发送
 
+    /** 特殊权限现在给了没有：按刚才打开的页面区分 */
+    private fun specialPermissionGranted(action: String): Boolean = when (action) {
+        Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS -> {
+            val manager = getSystemService(NOTIFICATION_SERVICE) as? android.app.NotificationManager
+            manager?.isNotificationPolicyAccessGranted == true
+        }
+        Settings.ACTION_MANAGE_WRITE_SETTINGS -> Settings.System.canWrite(this)
+        else -> false
+    }
+
     /** 上一条助手回答的原文；回答都还没有时返回 null */
     private fun lastAssistantText(): String? =
         if (::session.isInitialized) session.messages.lastOrNull { !it.isUser }?.text else null
@@ -745,7 +769,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
                 session.addAssistant(result.reply.speech)
                 if (speakEnabled) tts.speak(result.reply.speech)
                 // 打电话缺通讯录/拨号权限：用到时才问（这是用户真能给的东西）
-                result.reply.data["need_permission"]?.let { promptPhonePermission(it) }
+                result.reply.data["need_permission"]?.let { promptPermission(it) }
                 maybeNameConversation()
             }
 
@@ -1015,6 +1039,58 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
      *
      * @param kind `phone_call` 只缺拨号；`phone` 还缺通讯录
      */
+    /**
+     * 缺权限时的统一入口。
+     *
+     * 两条不同的路：
+     * - 运行时权限（通讯录 / 电话）：系统弹窗，点一下就好；
+     * - 特殊权限（勿扰、修改系统设置）：**必须跳设置页**，系统不给应用自己弹。
+     *
+     * 后者每次用到都会再问一次——用户上次说了「先不用」，下次要这个功能时
+     * 应该还有机会开，而不是从此变成一个看不懂的失败。
+     */
+    private fun promptPermission(kind: String) {
+        when (kind) {
+            // 勿扰权限页是全局的，带上 package 反而有 ROM 会打不开；
+            // 修改系统设置页支持按包名直达，带上更准
+            "dnd" -> promptSpecialPermission(
+                R.string.perm_dnd_message,
+                Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS,
+                withPackage = false
+            )
+            "write_settings" -> promptSpecialPermission(
+                R.string.perm_write_message,
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                withPackage = true
+            )
+            else -> promptPhonePermission(kind)
+        }
+    }
+
+    /** 特殊权限的说明弹窗：讲清「为什么需要」，点了才跳 */
+    private fun promptSpecialPermission(messageRes: Int, action: String, withPackage: Boolean) {
+        if (isFinishing || isDestroyed) return
+        appDialog()
+            .setTitle(R.string.perm_title)
+            .setMessage(messageRes)
+            .setNegativeButton(R.string.perm_later, null)
+            .setPositiveButton(R.string.perm_go) { _, _ ->
+                // 记一下：回来时如果开好了，主动说一声，别让用户猜
+                pendingPermission = action
+                val intent = if (withPackage) {
+                    Intent(action, Uri.parse("package:$packageName"))
+                } else {
+                    Intent(action)
+                }
+                val ok = runCatching { startActivity(intent) }.isSuccess
+                if (!ok) {
+                    pendingPermission = null
+                    toast(getString(R.string.perm_open_failed))
+                }
+            }
+            .showWhite()
+    }
+
     private fun promptPhonePermission(kind: String) {
         val needed = if (kind == "phone_call") {
             arrayOf(Manifest.permission.CALL_PHONE)
@@ -1123,6 +1199,12 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
     override fun onResume() {
         super.onResume()
         isForeground = true
+
+        // 刚从权限页回来：开好了就说一声，省得用户再猜「到底生效没有」
+        pendingPermission?.let { action ->
+            pendingPermission = null
+            if (specialPermissionGranted(action)) toast(getString(R.string.perm_granted))
+        }
         /*
          * 把「谁来启动界面」交给 Activity。
          *

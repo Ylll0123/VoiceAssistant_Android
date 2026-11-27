@@ -29,6 +29,101 @@ class LocalNluTest {
     private fun hitWithApps(text: String, installed: Set<String>): LocalNlu.Hit? =
         LocalNlu.route(text, now, appMatcher = { it in installed })
 
+    // ------------------------------------------------------------ 场景编排
+
+    @Test
+    fun `场景要整句才算 不能被闹钟抢`() {
+        assertEquals("routine/run", service("睡觉模式"))
+        assertEquals("睡觉", args("睡觉模式", "name"))
+        assertEquals("睡觉", args("我要睡了", "name"))
+        assertEquals("睡觉", args("晚安", "name"))
+        assertEquals("找手机", args("手机在哪", "name"))
+        assertEquals("会议", args("开会模式", "name"))
+
+        // 「八点叫我起床」是闹钟，不是起床场景
+        assertEquals("schedule/add_alarm", service("八点叫我起床"))
+    }
+
+    // ------------------------------------------------------------ 系统开关
+
+    @Test
+    fun `锁屏和多久锁屏是两件事`() {
+        assertEquals("system/lock_screen", service("锁屏"))
+        assertEquals("system/lock_screen", service("把屏幕锁上"))
+        // 问设置去的是息屏时间
+        assertEquals("device/screen_timeout", service("多久锁屏"))
+        assertEquals("query", args("多久锁屏", "action"))
+    }
+
+    @Test
+    fun `自动亮度不会被亮度规则抢走`() {
+        assertEquals("device/auto_brightness", service("打开自动亮度"))
+        assertEquals("on", args("打开自动亮度", "action"))
+        assertEquals("off", args("关掉自动亮度", "action"))
+        // 普通亮度仍然走 device/brightness
+        assertEquals("device/brightness", service("亮度调到60"))
+    }
+
+    @Test
+    fun `屏幕旋转与息屏时间`() {
+        assertEquals("device/rotation", service("锁定屏幕旋转"))
+        assertEquals("off", args("锁定屏幕旋转", "action"))
+        assertEquals("on", args("打开自动旋转", "action"))
+
+        assertEquals("device/screen_timeout", service("三分钟后息屏"))
+        assertEquals("180", args("三分钟后息屏", "seconds"))
+        assertEquals("1800", args("屏幕常亮", "seconds"))
+    }
+
+    @Test
+    fun `存储与设备信息`() {
+        assertEquals("system/storage", service("还有多少存储空间"))
+        assertEquals("system/device_info", service("内存多大"))
+        assertEquals("memory", args("内存多大", "kind"))
+        assertEquals("os", args("什么系统", "kind"))
+    }
+
+    @Test
+    fun `系统动作`() {
+        assertEquals("system/global_action", service("回到桌面"))
+        assertEquals("home", args("回到桌面", "action"))
+        assertEquals("notifications", args("打开通知栏", "action"))
+        assertEquals("recents", args("看看最近任务", "action"))
+    }
+
+    @Test
+    fun `单位换算要单位齐全才认领`() {
+        assertEquals("tool/unit_convert", service("3公里是多少米"))
+        assertEquals("公里", args("3公里是多少米", "from"))
+        assertEquals("米", args("3公里是多少米", "to"))
+
+        assertEquals("tool/unit_convert", service("1斤等于多少克"))
+        assertEquals("tool/unit_convert", service("100华氏度是多少摄氏度"))
+
+        // 单位对不上族，不认领，交给模型去解释
+        assertNull(service("3公里是多少公斤"))
+        // 纯算式仍然走计算
+        assertEquals("tool/calc", service("帮我算12乘8"))
+    }
+
+    @Test
+    fun `距离某天还有几天`() {
+        assertEquals("tool/days_until", service("离元旦还有几天"))
+        // now 钉在 2026-11-03，元旦已过 -> 明年
+        assertEquals("2027-01-01", args("离元旦还有几天", "date"))
+        assertEquals("2026-12-25", args("离12月25号还有几天", "date"))
+        // 没有具体日期的不认领
+        assertNull(service("还有几天放假"))
+    }
+
+    @Test
+    fun `随机只认明确的说法`() {
+        assertEquals("tool/random", service("掷骰子"))
+        assertEquals("dice", args("掷骰子", "kind"))
+        assertEquals("coin", args("抛硬币", "kind"))
+        assertEquals("number", args("来个1到100的随机数", "kind"))
+    }
+
     // ------------------------------------------------------------ 系统能力
 
     @Test

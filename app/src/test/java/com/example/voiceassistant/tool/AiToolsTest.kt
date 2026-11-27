@@ -44,15 +44,20 @@ class AiToolsTest {
                 "schedule_add_alarm", "schedule_add_todo", "schedule_query", "schedule_cancel",
                 "device_flashlight", "device_brightness", "device_open_app", "device_battery",
                 "device_wifi_ctrl", "device_bluetooth_ctrl",
+                "device_rotation", "device_screen_timeout", "device_auto_brightness",
                 "phone_call", "phone_navigate",
                 "audio_volume_ctrl", "audio_music_ctrl", "audio_tts_stop", "audio_tts_speak",
                 "context_clear", "context_retry",
                 "tool_calc", "tool_time", "tool_translate", "tool_weather",
+                "tool_unit_convert", "tool_days_until", "tool_random",
                 "study_word_query", "study_word_review",
                 "gen_short_sentence",
                 "msg_send_text", "msg_query_can_send",
                 "system_screenshot", "system_clipboard", "system_dnd", "system_camera",
-                "msg_query_history"
+                "system_lock_screen", "system_global_action", "system_storage",
+                "system_device_info", "system_vibrate",
+                "msg_query_history",
+                "routine_run", "routine_list"
             ),
             toolNames()
         )

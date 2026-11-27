@@ -64,6 +64,17 @@ object LocalNlu {
             ?: messageDiagnostic(text)
             ?: clearContext(text)
             ?: cloudToggle(text)
+            ?: routine(text)
+            ?: autoBrightness(text)
+            ?: screenTimeout(text)
+            ?: lockScreen(text)
+            ?: globalAction(text)
+            ?: storage(text)
+            ?: deviceInfo(text)
+            ?: rotation(text)
+            ?: unitConvert(text)
+            ?: daysUntil(text, now.toLocalDate())
+            ?: random(text)
             ?: screenshot(text)
             ?: camera(text)
             ?: clipboardRule(text)
@@ -99,7 +110,21 @@ object LocalNlu {
      * 提醒类刻意**不**豁免：那多半真的是「先提醒我一件事，然后再做另一件事」，
      * 让大模型拆开做更稳；离线时上层用的是宽松模式，照样能建提醒。
      */
-    private fun acceptsLongText(service: String): Boolean = service == "msg/send_text"
+    private fun acceptsLongText(service: String): Boolean = service in STRICT_EXEMPT
+
+    /**
+     * 严格模式下也要放行的服务。
+     *
+     * `msg/send_text` 的「内容」本身就是用户原话，出现「然后」「顺便」很正常。
+     * 另外几个是**问题本身就带这些词**：「还有几天」「还有多少空间」「还有多少内存」——
+     * 用 `COMPOSITE` 一挡就会被丢给大模型，离线时等于答不上来。
+     */
+    private val STRICT_EXEMPT = setOf(
+        "msg/send_text",
+        "tool/days_until",
+        "system/storage",
+        "system/device_info"
+    )
 
     /**
      * 像不像「一句话里有两件事」。
@@ -107,6 +132,179 @@ object LocalNlu {
      * 只认明确的连接词，不做语义猜测：宁可多交给大模型一次，也不要少做一半。
      */
     private fun looksComposite(text: String): Boolean = COMPOSITE.containsMatchIn(text)
+
+    // ------------------------------------------------------------------ 场景编排
+
+    /**
+     * 「睡觉模式」「我要睡了」「找手机」。
+     *
+     * 判断刻意收得很紧：**必须是整句就是这个名字**（或者带上「模式」两个字）。
+     * 否则「八点叫我起床」里的「起床」会把闹钟抢走——那是完全不同的意图。
+     */
+    private fun routine(text: String): Hit? {
+        val clean = text.trim().trim('，', '。', '！', '!', '？', '?', ' ', '~', '～', '吧', '呗', '呀')
+        // 带这些词的都不是场景：更像闹钟、提醒或问句
+        if (listOf("叫", "提醒", "闹钟", "几点", "明天", "后天", "怎么", "什么").any { clean.contains(it) }) {
+            return null
+        }
+
+        val hit = ROUTINES.firstOrNull { (_, aliases) ->
+            aliases.any { alias -> clean == alias || clean == alias + "模式" || clean.contains(alias + "模式") }
+        } ?: return null
+
+        return Hit("routine/run", BusArgs.of("name" to hit.first))
+    }
+
+    // ------------------------------------------------------------------ 系统开关
+
+    private fun autoBrightness(text: String): Hit? {
+        if (!text.contains("自动亮度")) return null
+        val off = listOf("关", "别", "取消", "停止").any { text.contains(it) }
+        val on = listOf("开", "打", "启用").any { text.contains(it) }
+        return when {
+            off -> Hit("device/auto_brightness", BusArgs.of("action" to "off"))
+            on -> Hit("device/auto_brightness", BusArgs.of("action" to "on"))
+            else -> Hit("device/auto_brightness", BusArgs.of("action" to "query"))
+        }
+    }
+
+    /**
+     * 息屏时间。
+     *
+     * 注意跟「锁屏」区分：「多久锁屏」是问时间，「锁屏」是马上锁。
+     * 所以这条排在 [lockScreen] 前面，而且带「多久 / 几秒 / 几分钟」的一律当查询。
+     */
+    private fun screenTimeout(text: String): Hit? {
+        val askWords = listOf("常亮", "多久", "几秒", "几分钟", "多长时间", "自动关", "不休眠")
+        val mentions = text.contains("息屏") ||
+            (text.contains("屏幕") && askWords.any { text.contains(it) }) ||
+            // 「多久锁屏」「几秒锁屏」问的是息屏时间，不是让我们马上锁
+            (text.contains("锁屏") && askWords.any { text.contains(it) })
+        if (!mentions) return null
+
+        // 「屏幕常亮」= 能设的最长一档
+        if (text.contains("常亮") || text.contains("不熄屏") || text.contains("不休眠")) {
+            return Hit("device/screen_timeout", BusArgs.of("seconds" to "1800"))
+        }
+
+        val minutes = MINUTES.find(text)?.groupValues?.get(1)?.let { numberOrChinese(it) }
+        if (minutes != null) {
+            return Hit("device/screen_timeout", BusArgs.of("seconds" to (minutes * 60).toString()))
+        }
+        val seconds = SECONDS_ONLY.find(text)?.groupValues?.get(1)?.let { numberOrChinese(it) }
+        if (seconds != null) {
+            return Hit("device/screen_timeout", BusArgs.of("seconds" to seconds.toString()))
+        }
+        return Hit("device/screen_timeout", BusArgs.of("action" to "query"))
+    }
+
+    /** 「锁屏」——带「多久 / 时间」的是在问设置，不是让我们锁 */
+    private fun lockScreen(text: String): Hit? {
+        // 「锁定屏幕旋转」是旋转开关，不是锁屏
+        if (text.contains("旋转")) return null
+        val locked = text.contains("锁屏") || text.contains("锁上屏幕") || text.contains("锁屏幕") ||
+            (text.contains("屏幕") && text.contains("锁")) || text.contains("锁一下屏幕")
+        if (!locked) return null
+        if (listOf("多久", "多长时间", "几秒", "几分钟", "时间", "设置", "怎么").any { text.contains(it) }) return null
+        if (text.contains("不") && text.contains("锁")) return null
+        return Hit("system/lock_screen", BusArgs.EMPTY)
+    }
+
+    /** 系统动作：回桌面 / 最近任务 / 通知栏 / 快捷设置 / 电源菜单 */
+    private fun globalAction(text: String): Hit? {
+        val action = when {
+            listOf("回桌面", "回到桌面", "回主屏", "回到主屏", "回主页").any { text.contains(it) } -> "home"
+            listOf("最近任务", "多任务", "后台应用").any { text.contains(it) } -> "recents"
+            listOf("下拉通知", "通知栏", "通知面板", "拉下通知").any { text.contains(it) } -> "notifications"
+            listOf("快捷设置", "控制中心", "下拉开关").any { text.contains(it) } -> "quick_settings"
+            listOf("关机菜单", "电源菜单", "长按电源").any { text.contains(it) } -> "power_menu"
+            else -> return null
+        }
+        return Hit("system/global_action", BusArgs.of("action" to action))
+    }
+
+    private fun storage(text: String): Hit? {
+        val mentions = text.contains("存储") || text.contains("储存") ||
+            (text.contains("空间") && listOf("剩", "多少", "够", "空").any { text.contains(it) })
+        if (!mentions) return null
+        return Hit("system/storage", BusArgs.EMPTY)
+    }
+
+    private fun deviceInfo(text: String): Hit? {
+        val kind = when {
+            text.contains("内存") || text.contains("运存") -> "memory"
+            text.contains("什么手机") || text.contains("什么型号") || text.contains("手机型号") ||
+                text.contains("什么机") -> "model"
+            text.contains("什么系统") || text.contains("安卓版本") || text.contains("系统版本") -> "os"
+            text.contains("开机") && listOf("多久", "多长时间").any { text.contains(it) } -> "uptime"
+            else -> return null
+        }
+        return Hit("system/device_info", BusArgs.of("kind" to kind))
+    }
+
+    private fun rotation(text: String): Hit? {
+        if (!text.contains("旋转")) return null
+        val action = when {
+            listOf("关", "锁定", "锁上", "别").any { text.contains(it) } -> "off"
+            listOf("开", "自动", "打").any { text.contains(it) } -> "on"
+            else -> "query"
+        }
+        return Hit("device/rotation", BusArgs.of("action" to action))
+    }
+
+    // ------------------------------------------------------------------ 换算与日期
+
+    /**
+     * 单位换算。
+     *
+     * 只有「数字 + 单位 + 转换词 + 单位」四样齐全才认领，而且两个单位都要在表里、
+     * 还得是同一族。少一样就交回大模型——宁可让它答，也不猜一个数出去。
+     */
+    private fun unitConvert(text: String): Hit? {
+        val number = UNIT_NUMBER.find(text) ?: return null
+        val value = number.groupValues[1].toDoubleOrNull() ?: return null
+        val rest = text.substring(number.range.last + 1)
+
+        val split = UNIT_SPLIT.find(rest) ?: return null
+        val from = split.groupValues[1].trim()
+        val to = split.groupValues[2].trim()
+        if (from.isEmpty() || to.isEmpty()) return null
+        if (!UnitConvert.known(from) || !UnitConvert.known(to)) return null
+        if (!UnitConvert.compatible(from, to)) return null
+
+        return Hit(
+            "tool/unit_convert",
+            BusArgs.of("value" to value.toString(), "from" to from, "to" to to)
+        )
+    }
+
+    /** 「离元旦还有几天」「11 月 20 号还有几天」「到 2027-01-01 还有多少天」 */
+    private fun daysUntil(text: String, today: java.time.LocalDate): Hit? {
+        val asks = listOf("还有几天", "还有多少天", "还剩几天", "还有多久", "过去多少天", "过去几天", "第几天")
+        if (asks.none { text.contains(it) }) return null
+        // 「还有几天放假」没有具体日期，交给模型去理解
+        val date = extractDate(text, today) ?: return null
+        return Hit("tool/days_until", BusArgs.of("date" to date))
+    }
+
+    private fun random(text: String): Hit? {
+        if (listOf("掷骰子", "扔骰子", "摇骰子", "掷个骰子", "丢骰子").any { text.contains(it) }) {
+            return Hit("tool/random", BusArgs.of("kind" to "dice"))
+        }
+        if (listOf("抛硬币", "扔硬币", "掷硬币").any { text.contains(it) }) {
+            return Hit("tool/random", BusArgs.of("kind" to "coin"))
+        }
+        if (text.contains("随机数") || (text.contains("随机") && text.contains("到"))) {
+            val nums = NUMBERS.findAll(text).mapNotNull { it.value.toIntOrNull() }.toList()
+            if (nums.size >= 2) {
+                return Hit(
+                    "tool/random",
+                    BusArgs.of("kind" to "number", "min" to nums[0].toString(), "max" to nums[1].toString())
+                )
+            }
+        }
+        return null
+    }
 
     // ------------------------------------------------------------------ 系统能力
 
@@ -210,11 +408,15 @@ object LocalNlu {
 
     /** 「亮度调到 60%」「屏幕太暗了」「调亮一点」 */
     private fun brightness(text: String): Hit? {
+        // 「自动亮度」是开关，不是调百分比，归 autoBrightness 管
+        if (text.contains("自动亮度")) return null
         val mentions = text.contains("亮度") || text.contains("屏幕") || text.contains("背光")
         if (!mentions) return null
         if (text.contains("手电")) return null
 
         val percent = PERCENT.find(text)?.groupValues?.get(1)?.toIntOrNull()
+            // 不带百分号的「亮度调到60 / 调到六十」也要认：语音里很少有人说「百分之」
+            ?: if (text.contains("亮度") || text.contains("背光")) bareNumber(text) else null
         if (percent != null) {
             return Hit("device/brightness", BusArgs.of("percent" to percent.coerceIn(1, 100).toString()))
         }
@@ -666,6 +868,85 @@ object LocalNlu {
 
     /** 整句模式下，短于这个长度才允许本地直接拍板；再长就交给大模型通读 */
     private const val QUICK_CAP = 24
+
+    /** 阿拉伯数字或中文数字都转成 Int；转不了返回 null */
+    private fun numberOrChinese(raw: String): Int? =
+        raw.toIntOrNull() ?: TimeWords.chineseNumber(raw)
+
+    /** 「调到 60」「调到六十」里的那个数（不带百分号） */
+    private fun bareNumber(text: String): Int? =
+        VOLUME_DIGITS.find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: VOLUME_CHINESE.find(text)?.groupValues?.get(1)?.let { TimeWords.chineseNumber(it) }
+
+    /** 场景名 → 用户可能怎么叫它。判断在 [routine] 里做，这里只提供词表 */
+    private val ROUTINES = listOf(
+        "睡觉" to listOf("睡觉", "晚安", "我要睡了", "睡了"),
+        "起床" to listOf("起床", "早上好", "我醒了"),
+        "出门" to listOf("出门", "上班", "我走了", "去公司"),
+        "专注" to listOf("专注", "番茄钟", "番茄"),
+        "回家" to listOf("回家", "到家了"),
+        "找手机" to listOf("找手机", "手机在哪", "我的手机在哪", "手机放哪了"),
+        "会议" to listOf("会议", "开会")
+    )
+
+    /** 「五分钟」「5 分钟」都要认 */
+    private val MINUTES = Regex("([0-9一二两三四五六七八九十]{1,3})\\s*分钟")
+    private val SECONDS_ONLY = Regex("([0-9一二两三四五六七八九十]{1,3})\\s*秒")
+    private val UNIT_NUMBER = Regex("([-+]?\\d+(?:\\.\\d+)?)")
+    private val NUMBERS = Regex("\\d+")
+
+    /**
+     * 「数字 单位 转换词 单位」。
+     *
+     * from 用非贪婪匹配，靠后面的转换词把边界顶出来；单位最长 6 个字（「平方千米」4 个）。
+     */
+    private val UNIT_SPLIT = Regex(
+        "^\\s*([^\\s，,。！!？?]{1,6}?)\\s*(?:是多少|等于多少|等于|换算成|换算为|换成|转成|折合|是|多少)\\s*([^\\s，,。！!？?]{1,6})\\s*[。！!？?]?$"
+    )
+
+    /** 「1 月 20 日」「2027-01-01」 */
+    private val DATE_ISO = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})")
+    private val DATE_CN = Regex("(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*[日号]")
+
+    /** 节日名 → 月/日。「离元旦还有几天」这种不用报年份 */
+    private val FESTIVALS = mapOf(
+        "元旦" to (1 to 1), "情人节" to (2 to 14), "劳动节" to (5 to 1),
+        "儿童节" to (6 to 1), "国庆节" to (10 to 1), "国庆" to (10 to 1),
+        "平安夜" to (12 to 24), "圣诞" to (12 to 25), "圣诞节" to (12 to 25)
+    )
+
+    /**
+     * 从话里揪出一个日期，统一成 `yyyy-MM-dd`。
+     *
+     * 节日按「下一次」算：8 月说「离元旦」应该是明年那个，不是去年。
+     * 带年份的原样用。
+     */
+    private fun extractDate(text: String, today: java.time.LocalDate): String? {
+        DATE_ISO.find(text)?.let { m ->
+            return formatDate(today, m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3].toInt())
+        }
+        DATE_CN.find(text)?.let { m ->
+            return formatDate(today, null, m.groupValues[1].toInt(), m.groupValues[2].toInt())
+        }
+        FESTIVALS.entries.firstOrNull { text.contains(it.key) }?.let { (_, md) ->
+            return formatDate(today, null, md.first, md.second)
+        }
+        return null
+    }
+
+    /** year 为空时取「下一次」（今年还没到就今年，已经过了就明年） */
+    private fun formatDate(today: java.time.LocalDate, year: Int?, month: Int, day: Int): String? {
+        if (month !in 1..12 || day !in 1..31) return null
+        val targetYear = year ?: run {
+            val thisYear = java.time.LocalDate.of(today.year, month, day)
+            if (thisYear.isBefore(today)) today.year + 1 else today.year
+        }
+        val date = runCatching { java.time.LocalDate.of(targetYear, month, day) }.getOrNull() ?: return null
+        return String.format(
+            java.util.Locale.US, "%04d-%02d-%02d",
+            date.year, date.monthValue, date.dayOfMonth
+        )
+    }
 
     /** 「截个屏」「截图」 */
     private val SCREENSHOT_WORDS = listOf(

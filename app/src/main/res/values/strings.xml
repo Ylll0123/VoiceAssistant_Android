@@ -146,4 +146,12 @@
     <string name="phone_perm_denied">没给权限也没关系，说号码我一样能帮你填进拨号盘。</string>
     <string name="phone_perm_title">打电话要用权限</string>
     <string name="phone_perm_go">去开启</string>
+    <!-- 特殊权限：用到才问，拒绝了下次再提 -->
+    <string name="perm_title">需要一项权限</string>
+    <string name="perm_dnd_message">改「勿扰」要系统的勿扰权限：允许之后，我才能真的把通知静下来（现在只能调音量）。去设置里打开 HardlySeek 的开关就行。</string>
+    <string name="perm_write_message">改亮度、自动旋转、息屏时间要「修改系统设置」权限。允许之后这些开关能直接调，不用你每次去设置里点。</string>
+    <string name="perm_go">去开启</string>
+    <string name="perm_later">先不用</string>
+    <string name="perm_open_failed">打不开设置页，到系统设置里手动找一下。</string>
+    <string name="perm_granted">权限开好了，再说一次就行。</string>
 </resources>

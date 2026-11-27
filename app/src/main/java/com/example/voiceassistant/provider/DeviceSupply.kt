@@ -53,7 +53,8 @@ class DeviceSupply(
     private val torchOn = java.util.concurrent.atomic.AtomicBoolean(false)
 
     val all: List<Supply> = listOf(
-        flashlight(), brightness(), openApp(), battery(), wifi(), bluetooth()
+        flashlight(), brightness(), openApp(), battery(), wifi(), bluetooth(),
+        rotation(), screenTimeout(), autoBrightness()
     )
 
     // ------------------------------------------------------------------ 手电筒
@@ -129,7 +130,8 @@ class DeviceSupply(
             }
 
             return BusReply.fail(
-                "改整机亮度需要「修改系统设置」权限，现在还没给。要不要去系统设置里开一下？"
+                "改整机亮度需要「修改系统设置」权限，现在还没给。",
+                "need_permission" to "write_settings"
             )
         }
     }
@@ -234,6 +236,168 @@ class DeviceSupply(
                 BusReply.ok("系统不允许应用直接开关蓝牙，蓝牙面板已经打开了，在上面切一下。")
             } else {
                 BusReply.fail("打不开蓝牙设置面板。")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 屏幕旋转
+
+    /**
+     * 屏幕旋转锁定。
+     *
+     * 这个开关既不是「关掉重力感应」也不是「锁死方向」，它就是系统设置里那个
+     * 「自动旋转屏幕」：打开 = 跟着手机转，关掉 = 停在你现在这个方向。
+     * 所以回话必须说「自动旋转」而不是「旋转」，否则用户会以为屏幕被锁死了。
+     */
+    private fun rotation(): Supply = object : Supply {
+        override val name = "device/rotation"
+        override val summary = "自动旋转屏幕。参数 action：on（跟着手机转）/ off（锁定当前方向）/ query。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val auto = runCatching {
+                Settings.System.getInt(app.contentResolver, Settings.System.ACCELEROMETER_ROTATION) == 1
+            }.getOrDefault(false)
+
+            when (args.str("action")) {
+                "query", null -> return BusReply.ok(
+                    if (auto) "自动旋转开着，屏幕会跟手机方向转。" else "自动旋转关着，屏幕方向是锁住的。"
+                )
+                else -> Unit
+            }
+
+            val target = when (args.str("action")) {
+                "on", "开", "打开" -> true
+                "off", "关", "关闭", "锁定" -> false
+                else -> return BusReply.fail("自动旋转要打开还是关掉？")
+            }
+
+            if (!Settings.System.canWrite(app)) {
+                return BusReply.fail(
+                    "改自动旋转要「修改系统设置」权限，现在还没给。",
+                    "need_permission" to "write_settings"
+                )
+            }
+
+            val ok = runCatching {
+                Settings.System.putInt(
+                    app.contentResolver,
+                    Settings.System.ACCELEROMETER_ROTATION,
+                    if (target) 1 else 0
+                )
+            }.isSuccess
+            if (!ok) return BusReply.fail("系统没让改自动旋转。")
+
+            // 写设置不返回结果，读回来才知道成没成
+            val actual = runCatching {
+                Settings.System.getInt(app.contentResolver, Settings.System.ACCELEROMETER_ROTATION) == 1
+            }.getOrDefault(!target)
+            return if (actual == target) {
+                BusReply.ok(if (target) "自动旋转打开了。" else "自动旋转关掉了，屏幕锁在当前方向。")
+            } else {
+                BusReply.fail("试着改了，但系统没接受，现在还是${if (actual) "开着" else "关着"}。")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ 息屏时间
+
+    /**
+     * 自动息屏时间。
+     *
+     * 有些场景很实用：看菜谱、看视频、照着做手工时不想半分钟就黑屏。
+     * 参数用秒，界面/模型都容易给（「五分钟」= 300）。
+     */
+    private fun screenTimeout(): Supply = object : Supply {
+        override val name = "device/screen_timeout"
+        override val summary =
+            "自动息屏时间。参数 seconds（15~1800）表示多少秒后黑屏；action=query 查当前值。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val resolver = app.contentResolver
+            fun currentSeconds(): Int? = runCatching {
+                Settings.System.getInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT) / 1000
+            }.getOrNull()
+
+            if (args.str("action") == "query" || args.int("seconds") == null) {
+                val now = currentSeconds() ?: return BusReply.fail("读不到息屏时间。")
+                return BusReply.ok("现在 ${describeSeconds(now)} 不用就会息屏。")
+            }
+
+            val seconds = args.int("seconds")!!.coerceIn(15, 1800)
+            if (!Settings.System.canWrite(app)) {
+                return BusReply.fail(
+                    "改息屏时间要「修改系统设置」权限，现在还没给。",
+                    "need_permission" to "write_settings"
+                )
+            }
+
+            val ok = runCatching {
+                Settings.System.putInt(resolver, Settings.System.SCREEN_OFF_TIMEOUT, seconds * 1000)
+            }.isSuccess
+            if (!ok) return BusReply.fail("系统没让改息屏时间。")
+
+            val actual = currentSeconds()
+            return if (actual != null && kotlin.math.abs(actual - seconds) <= 1) {
+                BusReply.ok("息屏时间改成${describeSeconds(seconds)}了。")
+            } else {
+                BusReply.fail("试着改了，但现在是 ${actual?.let { describeSeconds(it) } ?: "读不到"}。")
+            }
+        }
+    }
+
+    /** 把秒说成人话：900 秒说「15 分钟」，比「九百秒」好懂 */
+    private fun describeSeconds(seconds: Int): String = when {
+        seconds % 60 == 0 && seconds >= 60 -> "${seconds / 60} 分钟"
+        else -> "$seconds 秒"
+    }
+
+    // ------------------------------------------------------------------ 自动亮度
+
+    private fun autoBrightness(): Supply = object : Supply {
+        override val name = "device/auto_brightness"
+        override val summary = "自动亮度。参数 action：on / off / query。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val resolver = app.contentResolver
+            fun isAuto(): Boolean = runCatching {
+                Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            }.getOrDefault(false)
+
+            when (args.str("action")) {
+                "query", null -> return BusReply.ok(
+                    if (isAuto()) "自动亮度是开着的。" else "自动亮度关着，亮度由你手动定。"
+                )
+                else -> Unit
+            }
+
+            val target = when (args.str("action")) {
+                "on", "开", "打开" -> true
+                "off", "关", "关闭" -> false
+                else -> return BusReply.fail("自动亮度要开还是关？")
+            }
+
+            if (!Settings.System.canWrite(app)) {
+                return BusReply.fail(
+                    "改自动亮度要「修改系统设置」权限，现在还没给。",
+                    "need_permission" to "write_settings"
+                )
+            }
+
+            val mode = if (target) {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            } else {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            }
+            val ok = runCatching {
+                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
+            }.isSuccess
+            if (!ok) return BusReply.fail("系统没让改自动亮度。")
+
+            return if (isAuto() == target) {
+                BusReply.ok(if (target) "自动亮度打开了。" else "自动亮度关掉了。")
+            } else {
+                BusReply.fail("试着改了，但系统没接受。")
             }
         }
     }
