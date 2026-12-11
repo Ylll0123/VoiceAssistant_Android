@@ -139,6 +139,31 @@ class ServiceBus {
 
     private val registry = LinkedHashMap<String, Supply>()
 
+    /**
+     * 最近一次**执行成功**的调用。
+     *
+     * 「关掉」「再大一点」这类话没带宾语，要接上文就得知道刚才动的是哪个东西。
+     * 只记成功的：失败的调用什么也没改，按它补全等于连着错两次。
+     *
+     * 场景编排（`routine/run`）内部会连着调好几个服务，这里记的是**最后那个真正干活的**，
+     * 而不是 `routine/run` 本身——用户说「关掉」时想关的显然是它最后打开的那个。
+     */
+    @Volatile
+    var last: LastCall? = null
+        private set
+
+    /** 一次调用的快照 */
+    data class LastCall(
+        val service: String,
+        val args: Map<String, String>,
+        val speech: String,
+        val at: Long
+    )
+
+    /** 调用嵌套层数：>0 说明现在是某个服务在内部调别的服务 */
+    @Volatile
+    private var depth = 0
+
     /** 已注册的服务名，按注册顺序（设置页 / 调试日志用） */
     val names: List<String> get() = registry.keys.toList()
 
@@ -164,9 +189,24 @@ class ServiceBus {
      */
     fun call(name: String, args: BusArgs = BusArgs.EMPTY): BusReply {
         val supply = registry[name] ?: return BusReply.fail("没有「$name」这个服务。")
-        return runCatching { supply.invoke(args) }.getOrElse { error ->
-            BusReply.fail("这个操作没做成：${error.message ?: error.javaClass.simpleName}")
+        depth++
+        val reply = try {
+            runCatching { supply.invoke(args) }.getOrElse { error ->
+                BusReply.fail("这个操作没做成：${error.message ?: error.javaClass.simpleName}")
+            }
+        } finally {
+            depth--
         }
+        if (reply.ok && depth == 0) {
+            last = LastCall(name, args.all(), reply.speech, System.currentTimeMillis())
+        }
+        return reply
+    }
+
+    /** 「刚才那一下」的说明书；超过 [freshMs] 就不算数了 */
+    fun lastCall(freshMs: Long = 10 * 60_000L, now: Long = System.currentTimeMillis()): LastCall? {
+        val call = last ?: return null
+        return if (now - call.at <= freshMs) call else null
     }
 
     /** 清空注册表（单测之间隔离用） */

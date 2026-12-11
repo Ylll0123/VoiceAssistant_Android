@@ -2,6 +2,7 @@ package com.example.voiceassistant.core
 
 import com.example.voiceassistant.bus.BusReply
 import com.example.voiceassistant.bus.ServiceBus
+import com.example.voiceassistant.nlu.FollowUp
 import com.example.voiceassistant.nlu.LocalNlu
 import java.time.LocalDateTime
 
@@ -82,12 +83,18 @@ class Dispatcher(
      * **会阻塞**（本地服务里可能有无障碍点击、联网），必须在后台线程调用。
      *
      * @param online 当前网络状态由外部传：这一层不碰 Android，单测才能跑
+     * @param onStep 「先得出对话结论」时的一句话进度。
+     *        省略句补全后会先回调一句「接着刚才的手电筒：关掉」，界面把它显示在思考行上，
+     *        用户能看见系统是怎么理解这句话的，再执行。
+     * @param onDelta 模型边生成边回调的正文（第几轮, 累计全文），直接喂给界面和语音。
      */
     fun dispatch(
         text: String,
         history: List<com.example.voiceassistant.network.LlmMessage>,
         styleHint: String,
-        online: Boolean
+        online: Boolean,
+        onStep: ((String) -> Unit)? = null,
+        onDelta: ((Int, String) -> Unit)? = null
     ): Result {
         val input = text.trim()
         if (input.isEmpty()) return Result.Blocked("说点什么吧。")
@@ -115,6 +122,19 @@ class Dispatcher(
             return runLocal(hit.service, hit.args)
         }
 
+        /*
+         * ②' 没说宾语？接着上一句。
+         *
+         * 放在本地规则之后：用户只要说了对象（「关掉蓝牙」），上面的规则比他更准；
+         * 只有「关掉」「再大点」这种完全靠上文的话，才由这里补全。
+         * 补不出来的（上一条不是开关类、或者已经过了十分钟）返回 null，
+         * 交给大模型结合历史去问，不猜。
+         */
+        FollowUp.resolve(input, bus.lastCall())?.let { follow ->
+            onStep?.invoke(follow.note)
+            return runLocal(follow.service, follow.args)
+        }
+
         // ③ 云端 AI 被关掉：本机能力还能用，问答不行
         if (!LlmSwitch.enabled) {
             return Result.Blocked(
@@ -128,8 +148,24 @@ class Dispatcher(
             return Result.Blocked("现在没联网，问答用不了。")
         }
 
-        // ⑤ 交给大模型
-        return Result.Ask(ai.ask(history, input, styleHint))
+        // ⑤ 交给大模型。把「刚才动过什么」一并写进 system，模型才能接住省略句
+        return Result.Ask(
+            ai.ask(history, input, styleHint, contextHint = lastActionHint(), onDelta = onDelta)
+        )
+    }
+
+    /**
+     * 给模型的一行上下文。
+     *
+     * 只写**上一条真正做成的动作**，不写一长串历史——历史由 messages 里那几轮对话负责。
+     * 这一行的用处很具体：用户说「关掉」时，模型不用从历史里翻，抬头就知道指的是什么。
+     */
+    private fun lastActionHint(): String {
+        val call = bus.lastCall() ?: return ""
+        val label = FollowUp.labelOf(call.service).ifEmpty { return "" }
+        return "上一轮刚操作过：$label（${call.speech}）。" +
+            "用户这一句如果没带宾语（「关掉」「再大一点」），指的就是它；" +
+            "如果这句在说别的事，忽略这一行。"
     }
 
     /** 跑一个本地服务；名字不认识时说实话，不要装作办成了 */

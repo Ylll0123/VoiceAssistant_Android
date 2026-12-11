@@ -177,6 +177,37 @@ class TtsManager(context: Context) {
         return true
     }
 
+    /**
+     * 接着念：把新到手的一段**排在后面**，不打断正在念的。
+     *
+     * 流式回答用这个：模型吐出第一句就先念，后面的话边生成边续上去，
+     * 用户听到的是「一句接一句」，而不是等全文憋完才开口。
+     *
+     * 引擎还没就绪、或者本来就没在念，就退回正常 [speak]（它会把状态和提示都处理掉）。
+     */
+    fun speakMore(text: String): Boolean {
+        if (!speakEnabled) return false
+        val cleaned = clean(text)
+        if (cleaned.isEmpty()) return false
+
+        val engine = tts
+        if (!ttsReady || engine == null || !isSpeaking) return speak(cleaned)
+        if (mediaVolumeZero()) return false
+
+        var queued = 0
+        val stamp = System.currentTimeMillis()
+        chunksOf(cleaned).forEachIndexed { index, chunk ->
+            val result = runCatching {
+                engine.speak(chunk, TextToSpeech.QUEUE_ADD, null, "more-$stamp-$index")
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.ERROR) queued++
+        }
+        if (queued == 0) return false
+        isSpeaking = true
+        armWatchdog(cleaned.length)
+        return true
+    }
+
     /** 试听：不管「语音播报」开关开没开都出声，设置页里用它确认效果 */
     fun preview(text: String) {
         val keep = speakEnabled
@@ -523,9 +554,19 @@ class TtsManager(context: Context) {
         runCatching { audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 }
             .getOrDefault(false)
 
-    /** 去掉表情和空白：emoji 念出来是「红心 红心」这种，很难听 */
+    /**
+     * 去掉表情、Markdown 符号和多余空白。
+     *
+     * emoji 念出来是「红心 红心」；流式回答没经过 `cleanReply`，
+     * `**重点**` 会被念成「星号星号重点星号星号」——都要在这里拦掉。
+     */
     private fun clean(text: String): String =
-        text.replace(Regex("[\\p{So}\\p{Cn}]"), "").replace(Regex("\\s+"), " ").trim()
+        text.replace(Regex("[\\p{So}\\p{Cn}]"), "")
+            .replace("**", "")
+            .replace(Regex("^#+\\s*", RegexOption.MULTILINE), "")
+            .replace(Regex("`"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     /** 按句读切段，每段不超过 [MAX_CHUNK] 字；没有标点的长串硬切 */
     private fun chunksOf(text: String): List<String> {

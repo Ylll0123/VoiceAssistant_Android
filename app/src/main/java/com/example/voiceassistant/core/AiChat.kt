@@ -37,6 +37,34 @@ class AiChat(
     private val clock: () -> java.time.LocalDateTime = { java.time.LocalDateTime.now() }
 ) {
 
+    /** 预热只做一次 */
+    private val warmed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 预热连接。
+     *
+     * 第一个请求里最贵的是 DNS + TLS 握手（模拟器上能占半秒以上）。
+     * 应用启动后先用一个 `max_tokens=1` 的极小请求把连接建起来，
+     * 用户真正开口时就能省掉这一段——失败就算了，不打扰任何人。
+     */
+    fun warmUp() {
+        if (!warmed.compareAndSet(false, true)) return
+        val cfg = config()
+        if (!cfg.isReady()) return
+        val url = CloudLlmHandler.chatUrl(cfg.baseUrl)
+        if (url.isEmpty()) return
+        runCatching {
+            val body = buildBody(
+                cfg.model,
+                listOf(messageJson("user", "hi")),
+                maxTokens = 1,
+                tools = null,
+                stream = true
+            )
+            Http.postStream(url, cfg.apiKey, body, cfg.timeoutMs) { }
+        }
+    }
+
     /** 一轮的结果 */
     data class Answer(
         val text: String,
@@ -46,17 +74,39 @@ class AiChat(
         val usedTools: List<String> = emptyList()
     )
 
+    private val TAG = "AiChat"
+
     /** 单轮工具调用上限 */
-    private val maxRounds = 4
+    private val maxRounds = 3
+
+    /**
+     * 流式失败后值得再试一次的状态码。
+     *
+     * 400 / 422 常常是「这个网关不认 stream 参数」，换成一次性请求就能过；
+     * 401 / 403 / 429 再试也是同样的结果，白等一轮。
+     */
+    private val RETRY_ON = setOf(400, 404, 415, 422)
 
     /**
      * 问一次。
      *
+     * **流式**：模型吐一个字就通过 [onDelta] 回一次，界面可以立刻显示、语音可以立刻开口，
+     * 不必等整段生成完。工具调用那一轮也一样——流里攒够参数就执行，执行完的结果再流式总结。
+     *
      * @param history 最近几轮对话（用户/助手成对，不含这一句）
      * @param input 用户这一句
      * @param styleHint 附加到 system 的说话风格 / 追问开关
+     * @param contextHint 上一轮刚操作过的对象（让「关掉」「再大点」这种省略句能接上）
+     * @param onDelta `(第几轮, 该轮到目前为止的全文)`。第 0 轮是模型的直接回答，
+     *        第 1 轮起是「工具执行完之后的总结」——界面据此决定是接着念还是重新念。
      */
-    fun ask(history: List<LlmMessage>, input: String, styleHint: String = ""): Answer {
+    fun ask(
+        history: List<LlmMessage>,
+        input: String,
+        styleHint: String = "",
+        contextHint: String = "",
+        onDelta: ((Int, String) -> Unit)? = null
+    ): Answer {
         // 用户手动关掉云端 AI 之后，这条链路就是断的——本地指令走的是 Dispatcher，不经过这里
         if (!LlmSwitch.enabled) {
             return Answer("云端 AI 现在是关的，问答用不了。", "AI 已关闭")
@@ -67,47 +117,47 @@ class AiChat(
         if (url.isEmpty()) return Answer("接口地址是空的。", "接口地址是空的")
 
         val messages = mutableListOf<String>()
-        messages += messageJson("system", systemPrompt(cfg, styleHint))
+        messages += messageJson("system", systemPrompt(cfg, styleHint, contextHint))
         history.forEach { messages += messageJson(it.role, it.content) }
         messages += messageJson("user", input)
 
         val used = mutableListOf<String>()
 
         repeat(maxRounds) { round ->
-            val body = buildBody(cfg.model, messages, cfg.maxTokens, tools.schema)
-            val (raw, code) = runCatching {
-                Http.postJson(url, cfg.apiKey, body, cfg.timeoutMs)
-            }.getOrElse { null to 0 }
+            /*
+             * 最后一轮不再附工具清单。
+             * 这一轮模型只该把已有结果说成一句话，带着四五十个工具描述去 prefill
+             * 只会白等——省下的正是「回答慢」里最难忍的那一两秒。
+             */
+            val allowTools = round < maxRounds - 1
+            val turn = request(cfg, url, messages, allowTools, onDelta, round)
 
-            if (raw == null) {
+            if (turn.code == 0) {
                 return Answer(
                     text = "连不上网络，先把网络打开再问我。",
-                    error = if (code == 0) "没有网络" else "请求失败（$code）",
+                    error = turn.errorBody ?: "没有网络",
                     usedTools = used
                 )
             }
-            if (code !in 200..299) {
+            if (turn.code !in 200..299) {
                 return Answer(
-                    text = "这一句没发出去：${CloudLlmHandler.parseError(raw, code)}",
-                    error = CloudLlmHandler.parseError(raw, code),
+                    text = "这一句没发出去：${CloudLlmHandler.parseError(turn.errorBody, turn.code)}",
+                    error = CloudLlmHandler.parseError(turn.errorBody, turn.code),
                     usedTools = used
                 )
             }
 
-            val calls = parseToolCalls(raw)
-            val content = CloudLlmHandler.parseContent(raw)
-
-            if (calls.isEmpty()) {
-                val text = content ?: ""
-                if (text.isBlank()) {
+            if (turn.calls.isEmpty()) {
+                val text = turn.text.trim()
+                if (text.isEmpty()) {
                     return Answer("这次没生成回答，再说一遍试试。", "空回答", used)
                 }
                 return Answer(text, null, used)
             }
 
             // 模型要动手：先把它的「意图」原样记进对话，再补上每个工具的结果
-            messages += assistantWithToolCalls(content, calls)
-            calls.forEach { call ->
+            messages += assistantWithToolCalls(turn.text.ifBlank { null }, turn.calls)
+            turn.calls.forEach { call ->
                 used += call.name
                 val result = tools.execute(call, input)
                 messages += toolMessage(call.id, result)
@@ -120,6 +170,141 @@ class AiChat(
         }
 
         return Answer("这件事没办成，你再说一次试试。", "工具调用没有收敛", used)
+    }
+
+    /** 一轮请求拿回来的东西：正文、工具调用、状态码、出错时的响应体 */
+    private class Turn(
+        val text: String,
+        val calls: List<AiTools.Call>,
+        val code: Int,
+        val errorBody: String?
+    )
+
+    /**
+     * 攒一条流：正文往后叠，工具调用的分片按 `index` 拼回去。
+     *
+     * 单独成类是为了能单测——SSE 拼错了的表现是「模型明明调了工具，
+     * 助手却回一句没听懂」，从日志里极难看出来。
+     */
+    class StreamCollector {
+
+        private class Slot {
+            var id: String? = null
+            var name: String? = null
+            val args = StringBuilder()
+        }
+
+        private val text = StringBuilder()
+        private val slots = LinkedHashMap<Int, Slot>()
+        private var seq = 0
+
+        /** 目前为止的全文 */
+        val body: String get() = text.toString()
+
+        /**
+         * 吃一个事件。
+         *
+         * @return 有新增正文时返回**累计全文**（界面直接替换最后一条气泡），
+         *         只有工具分片时返回 null——省掉一次没必要的重绘。
+         */
+        fun feed(payload: String): String? {
+            if (payload == "[DONE]") return null
+            val delta = parseDelta(payload)
+            var grew = false
+            delta.text?.let {
+                text.append(it)
+                grew = true
+            }
+            delta.calls.forEach { piece ->
+                val slot = slots.getOrPut(piece.index) { Slot() }
+                piece.id?.let { slot.id = it }
+                piece.name?.let { slot.name = it }
+                piece.arguments?.let { slot.args.append(it) }
+            }
+            return if (grew) text.toString() else null
+        }
+
+        /** 拼好的工具调用；没有名字的分片直接丢掉（那是残帧） */
+        fun calls(): List<AiTools.Call> = slots.values.mapNotNull { slot ->
+            val name = slot.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            AiTools.Call(
+                id = slot.id ?: "call_stream_${seq++}",
+                name = name,
+                arguments = slot.args.toString().trim().ifEmpty { "{}" }
+            )
+        }
+    }
+
+    /**
+     * 发一轮请求：**先流式**，不行再退回一次性。
+     *
+     * 降级条件收得很窄，只在「连不上」「2xx 但一个字都没有」「网关明确不接受」时才重试，
+     * 免得一个 401 也白跑两趟。
+     */
+    private fun request(
+        cfg: CloudLlmHandler.CloudConfig,
+        url: String,
+        messages: List<String>,
+        allowTools: Boolean,
+        onDelta: ((Int, String) -> Unit)?,
+        round: Int
+    ): Turn {
+        val toolsJson = if (allowTools) tools.schema else null
+        val collector = StreamCollector()
+        var code = 0
+        var failure: String? = null
+        val startedAt = System.currentTimeMillis()
+        var firstAt = 0L
+
+        runCatching {
+            val (c, err) = Http.postStream(
+                url = url,
+                apiKey = cfg.apiKey,
+                body = buildBody(cfg.model, messages, cfg.maxTokens, toolsJson, stream = true),
+                timeoutMs = cfg.timeoutMs
+            ) { payload ->
+                if (firstAt == 0L) firstAt = System.currentTimeMillis()
+                collector.feed(payload)?.let { onDelta?.invoke(round, it) }
+            }
+            code = c
+            failure = err
+        }.onFailure {
+            failure = Http.describe(it, cfg.timeoutMs)
+            code = 0
+        }
+
+        android.util.Log.d(
+            TAG,
+            "stream round=$round code=$code chars=${collector.body.length} " +
+                "calls=${collector.calls().size} first=${firstAt - startedAt}ms " +
+                "total=${System.currentTimeMillis() - startedAt}ms"
+        )
+
+        if (code in 200..299) {
+            // 流里有正文或工具调用，就是成功；一个字都没收到说明网关给了个空壳，退回重试
+            if (collector.body.isNotEmpty() || collector.calls().isNotEmpty()) {
+                return Turn(collector.body, collector.calls(), code, null)
+            }
+        } else if (code != 0 && code !in RETRY_ON) {
+            // 明确的服务端错误（Key 不对、没权限、太频繁）：别重试，照原文交给上层
+            return Turn("", emptyList(), code, failure)
+        }
+
+        val (raw, plainCode) = runCatching {
+            Http.postJson(
+                url = url,
+                apiKey = cfg.apiKey,
+                body = buildBody(cfg.model, messages, cfg.maxTokens, toolsJson, stream = false),
+                timeoutMs = cfg.timeoutMs
+            )
+        }.getOrElse { null to 0 }
+
+        android.util.Log.d(
+            TAG,
+            "fallback round=$round code=$plainCode ${System.currentTimeMillis() - startedAt}ms"
+        )
+        if (raw == null) return Turn("", emptyList(), plainCode, failure)
+        return Turn(CloudLlmHandler.parseContent(raw) ?: "", parseToolCalls(raw), plainCode, raw)
     }
 
     /**
@@ -159,8 +344,12 @@ class AiChat(
 
     // ------------------------------------------------------------------ 组装
 
-    /** system = 人设 + 当前时间 +（可选的）模式与风格指令 */
-    private fun systemPrompt(cfg: CloudLlmHandler.CloudConfig, styleHint: String): String {
+    /** system = 人设 + 当前时间 +（可选的）模式与风格指令 + 上一轮动作 */
+    private fun systemPrompt(
+        cfg: CloudLlmHandler.CloudConfig,
+        styleHint: String,
+        contextHint: String = ""
+    ): String {
         val now = clock()
         val timeLine = "现在是 ${now.year} 年 ${now.monthValue} 月 ${now.dayOfMonth} 日 " +
             "${now.hour} 点 ${String.format("%02d", now.minute)} 分（${weekday(now)}）。"
@@ -169,6 +358,7 @@ class AiChat(
             VOICE_INPUT_RULES,
             CAPABILITY_RULES,
             timeLine,
+            contextHint,
             AssistantMode.hint(),
             styleHint
         )
@@ -227,6 +417,10 @@ class AiChat(
                 "先把整句还原成最合理的意思，再决定做什么；不要因为个别字词不合理就说无法理解。\n" +
                 "一句话里如果有几件事，按顺序全部做完，最后用一句话总结结果。\n" +
                 "指代不清（「发给他」而他并不存在）时问一句，不要自己猜一个对象。\n" +
+                "没带宾语的短命令（「关掉」「打开」「再大一点」「调小点」「停一下」「反过来」）" +
+                "要先按上文定出唯一对象再动手：接上一条真正执行过的动作，" +
+                "「关掉」就是关掉刚打开的那个，「再大一点」就是把刚调过的那一项再调一档。" +
+                "上文确实没有可接的对象时才问「关哪个」，不要凭空挑一个。\n" +
                 "用户重复同一个要求（「再发一次」「重新发」）时，必须**重新调用工具**再做一遍；" +
                 "不能因为历史里刚才做过，就回一句「已经做过了」。\n" +
                 "工具返回的结果要照原样说给用户，不要把「已经填好、等你点发送」改写成「已发送」，" +
@@ -279,15 +473,73 @@ class AiChat(
          *
          * 不用 [CloudLlmHandler.buildBody] 是因为那条路只支持纯文本消息，
          * 而工具调用需要 assistant/tool 两种带附加字段的角色。
+         *
+         * @param stream 主流程一律传 true：边生成边显示、边朗读；
+         *        流式被网关拒掉时 [request] 会退回 `stream=false` 重发一次。
          */
-        fun buildBody(model: String, messages: List<String>, maxTokens: Int, tools: String?): String {
+        fun buildBody(
+            model: String,
+            messages: List<String>,
+            maxTokens: Int,
+            tools: String?,
+            stream: Boolean = false
+        ): String {
             val tail = if (tools.isNullOrBlank()) {
                 ""
             } else {
                 ",\"tools\":" + tools + ",\"tool_choice\":\"auto\""
             }
+            val flag = if (stream) "true" else "false"
             return """{"model":"${CloudLlmHandler.escapeJson(model)}","messages":[${messages.joinToString(",")}],""" +
-                """"max_tokens":$maxTokens,"temperature":1.0,"stream":false$tail}"""
+                """"max_tokens":$maxTokens,"temperature":1.0,"stream":$flag$tail}"""
+        }
+
+        /** 一条 SSE 里的正文增量 */
+        data class Delta(val text: String?, val calls: List<CallDelta>)
+
+        /** 一条 SSE 里的工具调用增量（`index` 是同一轮内第几个调用） */
+        data class CallDelta(
+            val index: Int,
+            val id: String?,
+            val name: String?,
+            val arguments: String?
+        )
+
+        /**
+         * 解析一条流式事件。
+         *
+         * 两种形态都要认：
+         * - `choices[0].delta.content` —— 正文增量；
+         * - `choices[0].delta.tool_calls[]` —— 名字和参数都是**分片**来的，
+         *   要靠 `index` 把它们拼回一个完整调用。
+         */
+        fun parseDelta(payload: String): Delta {
+            if (payload.isBlank() || payload == "[DONE]") return Delta(null, emptyList())
+            val root = JsonLite.parseOrNull(payload) ?: return Delta(null, emptyList())
+            val choice = JsonLite.arr(JsonLite.get(root, "choices")).firstOrNull()
+                ?: return Delta(null, emptyList())
+            // 少数网关把 message 也塞进流里，一并兼容
+            val delta = JsonLite.get(choice, "delta") ?: JsonLite.get(choice, "message") ?: return Delta(null, emptyList())
+
+            val text = JsonLite.str(JsonLite.get(delta, "content"))
+            val array = JsonLite.arr(JsonLite.get(delta, "tool_calls"))
+            if (array.isEmpty()) return Delta(text?.takeIf { it.isNotEmpty() }, emptyList())
+
+            val calls = array.mapIndexedNotNull { position, element ->
+                val fields = JsonLite.obj(element)
+                val function = JsonLite.get(fields, "function")
+                val name = JsonLite.str(JsonLite.get(function, "name"))
+                val args = JsonLite.str(JsonLite.get(function, "arguments"))
+                val id = JsonLite.str(fields["id"])
+                if (name == null && args == null && id == null) return@mapIndexedNotNull null
+                CallDelta(
+                    index = JsonLite.num(fields["index"])?.toInt() ?: position,
+                    id = id?.takeIf { it.isNotBlank() },
+                    name = name?.takeIf { it.isNotBlank() },
+                    arguments = args
+                )
+            }
+            return Delta(text?.takeIf { it.isNotEmpty() }, calls)
         }
 
         /**

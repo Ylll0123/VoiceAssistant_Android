@@ -79,6 +79,62 @@ object Http {
         }
     }
 
+    /**
+     * 流式 POST（SSE）：模型吐一个字就回调一次，界面能立刻显示、语音能立刻开口。
+     *
+     * 协议是 OpenAI 兼容的 `stream:true`：响应体是一串
+     * `data: {...}\n\n`，最后一行 `data: [DONE]`。
+     *
+     * @param onEvent 每收到一个完整事件回调一次，参数是 `data:` 后面的原文
+     *        （`[DONE]` 也会传进去，由上层决定是否停止）。
+     * @return 「HTTP 状态码 to 非 2xx 时的响应体」。连接直接失败时状态码为 0，
+     *         响应体是给人看的原因（[describe]）。
+     */
+    fun postStream(
+        url: String,
+        apiKey: String,
+        body: String,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS,
+        onEvent: (String) -> Unit
+    ): Pair<Int, String?> {
+        if (!NetworkState.isOnline()) return 0 to "没有网络"
+        val conn = URL(url).openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = timeoutMs
+            // 流式下这个超时是「两段数据之间最多等多久」，不是总时长
+            conn.readTimeout = timeoutMs
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "text/event-stream")
+            conn.setRequestProperty("User-Agent", UA)
+            conn.setRequestProperty("Authorization", "Bearer $apiKey")
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            if (code !in 200..299) return code to readBody(conn, code)
+
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    // 空行是事件分隔，注释行（: ping）直接跳过
+                    if (line.isEmpty() || line.startsWith(":")) continue
+                    if (!line.startsWith("data:")) continue
+                    val payload = line.removePrefix("data:").trim()
+                    if (payload.isEmpty()) continue
+                    onEvent(payload)
+                    if (payload == "[DONE]") break
+                }
+            }
+            code to null
+        } catch (e: IOException) {
+            // 已经读到一半断掉：上层会看到「有内容但没收尾」，按降级逻辑再试一次
+            0 to describe(e, timeoutMs)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun readBody(conn: HttpURLConnection, code: Int = conn.responseCode): String? {
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         return stream?.use { input ->

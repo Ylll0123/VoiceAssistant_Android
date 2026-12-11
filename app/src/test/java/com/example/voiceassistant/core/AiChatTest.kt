@@ -61,6 +61,65 @@ class AiChatTest {
         assertEquals("c1", JsonLite.str(JsonLite.get(JsonLite.obj(parsed[1]), "tool_call_id")))
     }
 
+    // ------------------------------------------------------------ 流式解析
+
+    @Test
+    fun `流式正文按事件累积`() {
+        val stream = AiChat.StreamCollector()
+        assertEquals(
+            "今天",
+            stream.feed("""{"choices":[{"delta":{"content":"今天"}}]}""")
+        )
+        assertEquals(
+            "今天多云。",
+            stream.feed("""{"choices":[{"delta":{"content":"多云。"}}]}""")
+        )
+        // 只有空 delta（心跳 / 收尾事件）时不返回新文本，界面不必重绘
+        assertEquals(null, stream.feed("""{"choices":[{"delta":{}}]}"""))
+        assertEquals(null, stream.feed("[DONE]"))
+        assertTrue(stream.calls().isEmpty())
+    }
+
+    @Test
+    fun `流式工具调用的分片要拼回完整参数`() {
+        val stream = AiChat.StreamCollector()
+        stream.feed(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",""" +
+                """"function":{"name":"device_flashlight","arguments":"{\"act"}}]}}]}"""
+        )
+        stream.feed(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ion\":\"on\"}"}}]}}]}"""
+        )
+        val call = stream.calls().single()
+        assertEquals("call_1", call.id)
+        assertEquals("device_flashlight", call.name)
+        assertEquals("""{"action":"on"}""", call.arguments)
+    }
+
+    @Test
+    fun `流式里两个工具调用按 index 分开`() {
+        val stream = AiChat.StreamCollector()
+        stream.feed(
+            """{"choices":[{"delta":{"tool_calls":[
+                {"index":0,"id":"a","function":{"name":"device_flashlight","arguments":"{}"}},
+                {"index":1,"id":"b","function":{"name":"device_battery","arguments":"{}"}}]}}]}"""
+        )
+        assertEquals(listOf("device_flashlight", "device_battery"), stream.calls().map { it.name })
+    }
+
+    @Test
+    fun `没有名字的残帧直接丢掉`() {
+        val stream = AiChat.StreamCollector()
+        stream.feed("""{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}""")
+        assertTrue(stream.calls().isEmpty())
+    }
+
+    @Test
+    fun `流式请求体带 stream true`() {
+        val body = AiChat.buildBody("m", listOf("""{"role":"user","content":"在吗"}"""), 128, null, stream = true)
+        assertEquals("true", JsonLite.str(JsonLite.get(JsonLite.parseOrNull(body), "stream")))
+    }
+
     // ------------------------------------------------------------ 工具调用解析
 
     @Test

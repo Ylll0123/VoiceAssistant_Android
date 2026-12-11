@@ -82,11 +82,13 @@ class DeviceSupply(
     private fun brightness(): Supply = object : Supply {
         override val name = "device/brightness"
         override val summary =
-            "调屏幕亮度。参数 percent（1-100），或 action：up / down / max / min。"
+            "调屏幕亮度。参数 percent（1-100），或 action：up / down / max / min / query（只查）。"
 
         override fun invoke(args: BusArgs): BusReply {
             val current = currentPercent()
             val target = when {
+                // 只问不改：本地 NLU 会把「亮度多少」送到这里
+                args.str("action") == "query" -> return BusReply.ok("屏幕亮度现在是 $current%。")
                 args.int("percent") != null -> args.int("percent")!!.coerceIn(1, 100)
                 args.str("action") == "up" -> (current + 15).coerceAtMost(100)
                 args.str("action") == "down" -> (current - 15).coerceAtLeast(1)

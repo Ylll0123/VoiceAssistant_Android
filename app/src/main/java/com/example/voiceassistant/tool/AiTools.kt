@@ -80,7 +80,7 @@ class AiTools(private val bus: ServiceBus) {
 [
   {"type":"function","function":{
     "name":"schedule_add_alarm",
-    "description":"在手机上新建提醒/闹钟。用户说要提醒什么并且给了时间时调用。没说时间就别调，先问清几点。",
+    "description":"新建提醒/闹钟。没说时间先问。",
     "parameters":{"type":"object","properties":{
       "content":{"type":"string","description":"提醒的内容，去掉时间词，例如「交作业」"},
       "at":{"type":"string","description":"触发时间，格式必须是 yyyy-MM-dd HH:mm（24 小时制，本地时间）"},
@@ -89,19 +89,19 @@ class AiTools(private val bus: ServiceBus) {
     },"required":["content"]}}},
   {"type":"function","function":{
     "name":"schedule_add_todo",
-    "description":"记一条没有具体时间的待办。用户说「记一下要做 X」但没说几点时用这个。",
+    "description":"记一条没有具体时间的待办。",
     "parameters":{"type":"object","properties":{
       "content":{"type":"string","description":"待办内容"}
     },"required":["content"]}}},
   {"type":"function","function":{
     "name":"schedule_query",
-    "description":"查看待办和闹钟。用户问「我有什么安排」「今天要干什么」时调用。",
+    "description":"查待办和闹钟。",
     "parameters":{"type":"object","properties":{
       "scope":{"type":"string","enum":["all","today","timed"],"description":"范围，默认 all"}
     }}}},
   {"type":"function","function":{
     "name":"schedule_cancel",
-    "description":"取消待办或闹钟。按关键词匹配；匹配到多条时不要自己选，把候选告诉用户。",
+    "description":"按关键词取消待办/闹钟；多条候选要问用户，不许自己挑。",
     "parameters":{"type":"object","properties":{
       "keyword":{"type":"string","description":"内容里的关键词，例如「交作业」"}
     },"required":["keyword"]}}},
@@ -113,14 +113,14 @@ class AiTools(private val bus: ServiceBus) {
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"device_brightness",
-    "description":"调屏幕亮度。用户说「太亮了」「调暗点」「亮度 50%」时调用。",
+    "description":"调屏幕亮度：percent 1-100，或 action=up/down/max/min。",
     "parameters":{"type":"object","properties":{
       "percent":{"type":"number","description":"目标亮度 1-100"},
       "action":{"type":"string","enum":["up","down","max","min"],"description":"按档调时用"}
     }}}},
   {"type":"function","function":{
     "name":"device_open_app",
-    "description":"打开手机里装好的任意应用。用户说「打开微信」「打开原神」「打开学习通」时调用。名字按用户原话传，找不到会自动模糊匹配。",
+    "description":"打开已安装的应用，名字按原话传。",
     "parameters":{"type":"object","properties":{
       "name":{"type":"string","description":"应用名，例如「微信」「B站」「原神」「学习通」"}
     },"required":["name"]}}},
@@ -130,51 +130,51 @@ class AiTools(private val bus: ServiceBus) {
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"device_wifi_ctrl",
-    "description":"开 / 关 WiFi。注意：新系统上应用不能直接切，会打开系统面板让用户点。",
+    "description":"开关 WiFi（新系统只能打开系统面板）。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["on","off"],"description":"开还是关"}
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"device_bluetooth_ctrl",
-    "description":"开 / 关蓝牙，或去配对耳机。",
+    "description":"开关蓝牙，或去配对耳机。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["on","off","connect"],"description":"开、关，或去配对"}
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"device_rotation",
-    "description":"自动旋转屏幕。用户说「打开自动旋转」「锁定屏幕方向」「别转了」时调用。注意这是系统的「自动旋转」开关，不是锁死某个方向。",
+    "description":"系统的自动旋转开关（不是锁死方向）。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["on","off","query"],"description":"打开 / 关闭 / 查询"}
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"device_screen_timeout",
-    "description":"自动息屏时间。用户说「屏幕一直亮着别黑」「三分钟后息屏」时调用。seconds 是秒数，范围 15~1800。",
+    "description":"自动息屏时间，seconds 15~1800。",
     "parameters":{"type":"object","properties":{
       "seconds":{"type":"number","description":"多少秒后息屏，例如 300 表示 5 分钟"},
       "action":{"type":"string","enum":["query"],"description":"只查当前值"}
     }}}},
   {"type":"function","function":{
     "name":"device_auto_brightness",
-    "description":"自动亮度开关。用户说「打开自动亮度」「别自动调亮度」时调用。",
+    "description":"自动亮度开关。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["on","off","query"],"description":"打开 / 关闭 / 查询"}
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"phone_call",
-    "description":"打电话。用户说「打电话给妈妈」「拨 138…」时调用。姓名会去通讯录查；重名会失败并给出候选，这时要问用户是哪一位，绝不能自己挑一个打过去。没给通讯录权限时也会失败，照实说。",
+    "description":"打电话。姓名查通讯录；重名要给候选问用户，绝不能自己挑。没权限照实说。",
     "parameters":{"type":"object","properties":{
       "to":{"type":"string","description":"联系人的名字，或要拨的号码"}
     },"required":["to"]}}},
   {"type":"function","function":{
     "name":"phone_navigate",
-    "description":"打开地图导航去某个地方。用户说「导航到公司」「带我去机场」「怎么去高铁站」时调用。",
+    "description":"地图导航去某地，mode 默认 drive。",
     "parameters":{"type":"object","properties":{
       "to":{"type":"string","description":"目的地，地名或地址，按用户原话传"},
       "mode":{"type":"string","enum":["drive","walk","bike","transit"],"description":"出行方式，默认 drive"}
     },"required":["to"]}}},
   {"type":"function","function":{
     "name":"audio_volume_ctrl",
-    "description":"调手机音量、静音。用户说「大声点」「静音」「音量 30%」「铃声小一点」时调用。用户没说哪一路就用 music。",
+    "description":"音量/静音。action=up/down/mute/unmute/current，percent 0-100，stream 默认 music。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["up","down","mute","unmute","current"],"description":"按档调或静音"},
       "percent":{"type":"number","description":"目标音量 0-100"},
@@ -182,38 +182,38 @@ class AiTools(private val bus: ServiceBus) {
     }}}},
   {"type":"function","function":{
     "name":"audio_music_ctrl",
-    "description":"放歌。用户说「播放音乐」「放首歌」「暂停」「下一首」「切歌」时调用。会打开手机里的音乐应用并派发播放键；暂停和切歌只对已经在放的音乐生效。",
+    "description":"放歌/暂停/切歌。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["play","pause","next","previous"],"description":"默认 play"}
     }}}},
   {"type":"function","function":{
     "name":"audio_tts_stop",
-    "description":"立刻停止朗读。用户说「别念了」时调用。",
+    "description":"立刻停止朗读。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"audio_tts_speak",
-    "description":"把一段文字念出来。用户说「念一下」「读给我听」时调用，text 是要念的原文；用户说「再说一遍」「没听清」时不要填 text，改成 repeat=true，念上一条回答。",
+    "description":"念一段文字；「再说一遍」用 repeat=true，不要填 text。",
     "parameters":{"type":"object","properties":{
       "text":{"type":"string","description":"要朗读的内容；只说「再说一遍」时留空"},
       "repeat":{"type":"boolean","description":"true 表示重念上一条回答"}
     }}}},
   {"type":"function","function":{
     "name":"context_clear",
-    "description":"清空当前这段对话的上下文。用户说「清空对话」「忘掉之前的」「重新开始」时调用。只影响本轮对话，不删会话记录。",
+    "description":"清空当前对话上下文（不删会话记录）。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"context_retry",
-    "description":"把上一条指令重新执行一遍。用户说「再试一次」「重来一遍」「刚才没成功」时调用。没有上一条可重试的指令就如实说没有。",
+    "description":"重跑上一条指令；没有就如实说。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"tool_calc",
-    "description":"算四则运算。需要精确结果的计算一律调这个，不要心算。",
+    "description":"算四则运算，必须调这个，不要心算。",
     "parameters":{"type":"object","properties":{
       "expression":{"type":"string","description":"算式，例如 12*8 或 (3+5)/2"}
     },"required":["expression"]}}},
   {"type":"function","function":{
     "name":"tool_time",
-    "description":"查当前时间、日期、星期。用户问「几点了」「今天几号」时调用，不要自己编。",
+    "description":"查当前时间/日期/星期，不要自己编。",
     "parameters":{"type":"object","properties":{
       "kind":{"type":"string","enum":["time","date","weekday","datetime"],"description":"默认 time"}
     }}}},
@@ -226,13 +226,13 @@ class AiTools(private val bus: ServiceBus) {
     },"required":["text"]}}},
   {"type":"function","function":{
     "name":"tool_weather",
-    "description":"查实时天气。用户问天气、气温、下不下雨时调用。",
+    "description":"查实时天气。",
     "parameters":{"type":"object","properties":{
       "city":{"type":"string","description":"城市名，例如「杭州」"}
     }}}},
   {"type":"function","function":{
     "name":"tool_unit_convert",
-    "description":"单位换算。长度、重量、面积、体积、存储、时间、速度、温度都能换。用户说「3 公里是多少米」「100 华氏度是多少度」时调用，不要自己心算。",
+    "description":"单位换算（长度/重量/温度/面积/体积/存储/时间/速度），不要心算。",
     "parameters":{"type":"object","properties":{
       "value":{"type":"number","description":"数值"},
       "from":{"type":"string","description":"原单位，例如 公里 / 英里 / 斤 / 摄氏度"},
@@ -240,13 +240,13 @@ class AiTools(private val bus: ServiceBus) {
     },"required":["value","from","to"]}}},
   {"type":"function","function":{
     "name":"tool_days_until",
-    "description":"算距离某天还有几天。用户问「离元旦还有几天」「到 2027-01-01 还有多少天」时调用，不要自己推算日期。",
+    "description":"距离某天还有几天，date=yyyy-MM-dd。",
     "parameters":{"type":"object","properties":{
       "date":{"type":"string","description":"目标日期，格式 yyyy-MM-dd"}
     },"required":["date"]}}},
   {"type":"function","function":{
     "name":"tool_random",
-    "description":"掷骰子、抛硬币、取随机数。用户说「掷个骰子」「抛硬币」「来个 1 到 100 的随机数」时调用。不要自己编一个随机结果。",
+    "description":"掷骰子/抛硬币/随机数，不要自己编。",
     "parameters":{"type":"object","properties":{
       "kind":{"type":"string","enum":["dice","coin","number"],"description":"默认 dice"},
       "times":{"type":"number","description":"掷几个骰子，默认 1"},
@@ -256,19 +256,19 @@ class AiTools(private val bus: ServiceBus) {
     }}}},
   {"type":"function","function":{
     "name":"study_word_query",
-    "description":"查一个英语单词：中文意思、词性、搭配、例句。用户问「XX 是什么意思」「XX 用英语怎么说」时调用。",
+    "description":"查单词的意思、词性、例句。",
     "parameters":{"type":"object","properties":{
       "word":{"type":"string","description":"要查的词"}
     },"required":["word"]}}},
   {"type":"function","function":{
     "name":"study_word_review",
-    "description":"抽查单词：从最近查过的词里挑一个，给例句让用户回忆意思。用户说「考我个单词」「复习一下单词」时调用。",
+    "description":"抽查单词，给例句让用户回忆意思。",
     "parameters":{"type":"object","properties":{
       "word":{"type":"string","description":"指定要复习的词，不填就随机挑一个"}
     }}}},
   {"type":"function","function":{
     "name":"gen_short_sentence",
-    "description":"生成一句能直接发出去的话。用户说「帮我发微信给妈妈说我晚点到」但没说具体怎么说，或说「帮我想句祝福」时用这个，拿到成品再调 msg_send_text。只输出成品，不要带「你可以这样说」这类前缀。",
+    "description":"生成一句能直接发出去的话，只输出成品；要发给谁时拿到成品再调 msg_send_text。",
     "parameters":{"type":"object","properties":{
       "scene":{"type":"string","description":"要说什么事，例如「今天晚点到家」"},
       "tone":{"type":"string","description":"语气，例如「随便」「客气」「正式」，默认自然"},
@@ -276,7 +276,7 @@ class AiTools(private val bus: ServiceBus) {
     },"required":["scene"]}}},
   {"type":"function","function":{
     "name":"msg_send_text",
-    "description":"把消息送到微信/QQ 的聊天框。调用后会打开对应应用、进入和这个人的聊天页、把内容填进输入框，然后停下来——**发送键留给用户自己点**，程序不点。回话时只能说「已经填好了，点一下发送」或「内容已复制到剪贴板」，绝不能说「已发送」「已经发出去了」。找不到同名联系人会失败，这时别自己换人，也不要改成发给别人。",
+    "description":"把消息填进微信/QQ 里某人的聊天框，发送键留给用户点。回话只能说「已填好」或「已复制到剪贴板」，绝不能说已发送。找不到人就说失败，别换人。",
     "parameters":{"type":"object","properties":{
       "platform":{"type":"string","enum":["wechat","qq"],"description":"用户提了 QQ/企鹅 就必须填 qq，提了微信才填 wechat；完全没提就别填，系统会沿用上次用过的应用"},
       "to":{"type":"string","description":"联系人的名字，要和通讯录里一致"},
@@ -284,17 +284,17 @@ class AiTools(private val bus: ServiceBus) {
     },"required":["to","content"]}}},
   {"type":"function","function":{
     "name":"msg_query_can_send",
-    "description":"诊断发消息能力：应用装没装、我能不能自己找人填字、内容会送到聊天框还是分享页。用户问「为什么发不出去」「能发微信吗」「检查一下发消息」时调用，把原因原样转述给用户。",
+    "description":"诊断发消息能力，把原因原样转述给用户。",
     "parameters":{"type":"object","properties":{
       "platform":{"type":"string","enum":["wechat","qq"],"description":"用户说 QQ/企鹅 就填 qq，否则 wechat"}
     }}}},
   {"type":"function","function":{
     "name":"system_screenshot",
-    "description":"截一张当前屏幕存进相册。用户说「截个屏」「截图」时调用。不需要额外授权，但需要读屏能力在线；没在线会失败，照实说。",
+    "description":"截屏存相册（需要读屏在线）；失败照实说。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"system_clipboard",
-    "description":"剪贴板。action=write 时把 text 复制进去（用户说「复制刚才那段」就传 source=last_answer）；action=read 时读出现在剪贴板里的文字（用户问「我刚复制的是什么」）。",
+    "description":"剪贴板读写；复制上一条回答用 source=last_answer。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["write","read"],"description":"复制还是读取"},
       "text":{"type":"string","description":"要复制的文字"},
@@ -302,56 +302,56 @@ class AiTools(private val bus: ServiceBus) {
     }}}},
   {"type":"function","function":{
     "name":"system_dnd",
-    "description":"免打扰（勿扰模式）。用户说「开勿扰」「关掉免打扰」「现在是不是勿扰」时调用。注意这跟「静音」不是一回事：静音是调音量，勿扰是系统级通知拦截。",
+    "description":"免打扰开关（不是静音）。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["on","off","query"],"description":"打开 / 关闭 / 查询"}
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"system_camera",
-    "description":"打开相机拍照。用户说「拍张照」「照相」时调用。快门要用户自己按，你不能代替他拍，也别声称已经拍好了。",
+    "description":"打开相机拍照，快门要用户按，别声称拍好了。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"system_lock_screen",
-    "description":"锁屏。用户说「锁屏」「把屏幕锁上」时调用。需要读屏能力在线，没在线会失败，照实说。",
+    "description":"锁屏（需要读屏在线）。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"system_global_action",
-    "description":"系统级动作：回桌面、最近任务、下拉通知栏、快捷设置、电源菜单。用户说「回到桌面」「打开通知栏」时调用。注意这里面没有「返回」。",
+    "description":"系统动作：home/recents/notifications/quick_settings/power_menu（没有返回）。",
     "parameters":{"type":"object","properties":{
       "action":{"type":"string","enum":["home","recents","notifications","quick_settings","power_menu"],"description":"要执行的动作"}
     },"required":["action"]}}},
   {"type":"function","function":{
     "name":"system_storage",
-    "description":"看手机存储还剩多少。用户问「还有多少空间」「存储够不够」时调用。",
+    "description":"看存储剩余。",
     "parameters":{"type":"object","properties":{}}}},
   {"type":"function","function":{
     "name":"system_device_info",
-    "description":"设备信息：型号、系统版本、运行内存、开机时长。用户问「我这是什么手机」「内存多大」「开了多久」时调用。",
+    "description":"设备信息：型号/系统/内存/开机时长。",
     "parameters":{"type":"object","properties":{
       "kind":{"type":"string","enum":["model","os","memory","uptime"],"description":"不给就全说"}
     }}}},
   {"type":"function","function":{
     "name":"system_vibrate",
-    "description":"震动一下。用户说「震一下」「给我个震动反馈」时调用。",
+    "description":"震动一下。",
     "parameters":{"type":"object","properties":{
       "ms":{"type":"number","description":"时长毫秒，默认 600"}
     }}}},
   {"type":"function","function":{
     "name":"msg_query_history",
-    "description":"查我们最近的对话。用户问「我上一条跟你说的什么」时调用。只能读本应用里的对话，读不到微信/QQ 的聊天记录。",
+    "description":"查本应用最近的对话（读不到微信/QQ 记录）。",
     "parameters":{"type":"object","properties":{
       "count":{"type":"number","description":"要几条，默认 5"}
     }}}},
   {"type":"function","function":{
     "name":"routine_run",
-    "description":"执行场景：一句话做完一串操作。name 取 睡觉 / 起床 / 出门 / 专注 / 回家 / 找手机 / 会议。用户说「睡觉模式」「我要睡了」「出门」「手机在哪」时调用，不要一个个去调音量/勿扰这些单项工具。destination 可选，给「出门」用。",
+    "description":"执行场景（睡觉/起床/出门/专注/回家/找手机/会议）。不要拆成单项工具。destination 只给「出门」用。",
     "parameters":{"type":"object","properties":{
       "name":{"type":"string","enum":["睡觉","起床","出门","专注","回家","找手机","会议"],"description":"场景名"},
       "destination":{"type":"string","description":"出门模式导航到哪儿，默认「公司」"}
     },"required":["name"]}}},
   {"type":"function","function":{
     "name":"routine_list",
-    "description":"列出有哪些场景可用。用户问「有哪些模式」「你能一次性帮我做哪些事」时调用。",
+    "description":"列出可用场景。",
     "parameters":{"type":"object","properties":{}}}}
 ]
 """.trimIndent()

@@ -71,6 +71,7 @@ object LocalNlu {
             ?: globalAction(text)
             ?: storage(text)
             ?: deviceInfo(text)
+            ?: battery(text)
             ?: rotation(text)
             ?: unitConvert(text)
             ?: daysUntil(text, now.toLocalDate())
@@ -240,6 +241,23 @@ object LocalNlu {
             else -> return null
         }
         return Hit("system/device_info", BusArgs.of("kind" to kind))
+    }
+
+    /**
+     * 「还有多少电」「电量够不够」。
+     *
+     * 这是语音助手上最高频的问题之一，以前一直丢给大模型：联网、两三秒、
+     * 还要看模型心情——它甚至可能答一句「我无法直接查看电量」。
+     * 本机 `BatteryManager` 一读就有，没理由绕这一圈。
+     */
+    private fun battery(text: String): Hit? {
+        if (text.contains("充电") || text.contains("手电")) return null
+        val mentions = text.contains("电量") || text.contains("电池") ||
+            (text.contains("电") && listOf("多少", "还有", "剩", "够不够", "几格").any { text.contains(it) })
+        if (!mentions) return null
+        // 「电池怎么样」这种问健康状况的，交给模型更合适
+        if (listOf("健康", "损耗", "寿命").any { text.contains(it) }) return null
+        return Hit("device/battery", BusArgs.EMPTY)
     }
 
     private fun rotation(text: String): Hit? {
@@ -420,6 +438,10 @@ object LocalNlu {
         if (percent != null) {
             return Hit("device/brightness", BusArgs.of("percent" to percent.coerceIn(1, 100).toString()))
         }
+        // 「亮度多少」是问，不是调
+        if (listOf("多少", "几档", "现在多少", "现在亮度").any { text.contains(it) }) {
+            return Hit("device/brightness", BusArgs.of("action" to "query"))
+        }
         val action = when {
             text.contains("最亮") || text.contains("亮一点") || text.contains("调亮") ||
                 text.contains("太暗") || text.contains("亮些") -> "up"
@@ -468,6 +490,10 @@ object LocalNlu {
                 "audio/volume_ctrl",
                 BusArgs.of("percent" to percent.toString(), "stream" to stream)
             )
+        }
+        // 「现在音量多少」只查不改
+        if (listOf("多少", "几档", "现在多少", "现在音量").any { text.contains(it) }) {
+            return Hit("audio/volume_ctrl", BusArgs.of("action" to "current", "stream" to stream))
         }
         val action = when {
             text.contains("大") || text.contains("高") -> "up"

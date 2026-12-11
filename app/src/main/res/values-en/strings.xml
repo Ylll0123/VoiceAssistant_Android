@@ -153,4 +153,9 @@
     <string name="perm_later">Not now</string>
     <string name="perm_open_failed">Cannot open the settings page. Please find it in system settings.</string>
     <string name="perm_granted">Permission granted. Just say it again.</string>
+
+    <!-- Permission walkthrough -->
+    <string name="settings_permissions">Fill in permissions</string>
+    <string name="settings_permissions_desc">Only asks for the ones still missing</string>
+    <string name="perm_guide_done">That is all the permissions. You can start.</string>
 </resources>

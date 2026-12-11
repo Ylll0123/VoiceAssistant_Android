@@ -153,4 +153,9 @@
     <string name="perm_later">あとで</string>
     <string name="perm_open_failed">設定画面を開けませんでした。システム設定から手動で探してください。</string>
     <string name="perm_granted">権限を許可しました。もう一度言ってください。</string>
+
+    <!-- 権限ガイド -->
+    <string name="settings_permissions">権限を追加</string>
+    <string name="settings_permissions_desc">まだない権限だけ確認します</string>
+    <string name="perm_guide_done">権限の確認が終わりました。使えます。</string>
 </resources>

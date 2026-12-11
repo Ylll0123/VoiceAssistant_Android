@@ -82,6 +82,24 @@ class ChatAdapter(
         notifyDataSetChanged()
     }
 
+    /**
+     * 流式回答：只换最后一条的内容，不整表重绘。
+     *
+     * 用 [notifyDataSetChanged] 的话，每来几个字列表就整体重排一次，
+     * 滚动条会抖、正在看的上一句也会闪。这里假定「条数没变，只是最后一条变长」。
+     */
+    fun submitLast(messages: List<ChatMessage>) {
+        if (messages.isEmpty()) return
+        if (messages.size != items.size) {
+            submit(messages)
+            return
+        }
+        val last = messages.lastIndex
+        if (items[last] == messages[last]) return
+        items[last] = messages[last]
+        notifyItemChanged(last)
+    }
+
     /** 进入行内编辑；越界或不是用户消息时什么也不做 */
     fun startEdit(index: Int): Boolean {
         val message = items.getOrNull(index) ?: return false

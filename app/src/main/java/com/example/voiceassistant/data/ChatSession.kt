@@ -49,6 +49,25 @@ class ChatSession {
         notifyChanged()
     }
 
+    /**
+     * 流式生成时更新**最后一条**助手消息。
+     *
+     * 刻意不走 [notifyChanged]：那一套会顺手落盘，流式下每来几个字就写一次文件，
+     * 既费电又会让「最近一条」在存储里反复抖动。
+     * 界面靠调用方自己刷那一行（[Listener] 不动），最终答案落盘由收尾那次 [addAssistant] 负责。
+     *
+     * @return 是否真的更新了（没有助手消息时返回 false，调用方该改用 [addAssistant]）
+     */
+    fun updateLastAssistant(text: String): Boolean {
+        val index = items.indexOfLast { !it.isUser }
+        if (index < 0) return false
+        items[index] = items[index].copy(text = text)
+        return true
+    }
+
+    /** 最后一条助手消息的文本（流式收尾时判断「已经念到哪儿了」用） */
+    fun lastAssistantText(): String = items.lastOrNull { !it.isUser }?.text.orEmpty()
+
     /** 最后一条用户消息的下标；没有返回 -1 */
     fun lastUserIndex(): Int = items.indexOfLast { it.isUser }
 

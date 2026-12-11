@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -64,7 +65,6 @@ import com.example.voiceassistant.handler.llm.CloudLlmHandler
 import com.example.voiceassistant.installer.ApkCleaner
 import com.example.voiceassistant.network.LlmMessage
 import com.example.voiceassistant.network.NetworkState
-import com.example.voiceassistant.reminder.ReminderAlarm
 import com.example.voiceassistant.reminder.ReminderFired
 import com.example.voiceassistant.reminder.Reminders
 import com.example.voiceassistant.service.AndroidAudioController
@@ -141,8 +141,12 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
      * 以前是**单线程**：一次发消息要打开应用、等界面、找人、填字，动辄十几秒，
      * 这段时间里用户再说一句就只能排队——表现就是「卡住」。
      * 现在至少三条并行：发消息在跑的时候，别的指令和问答仍然能立刻处理。
+     *
+     * v6.1 起扩到六条：一条消息链路自己就要占「找应用 → 等界面 → 找人 → 填字」，
+     * 连发两条再问一句天气，三条线程正好排满——问答又开始等。
+     * 六条之后「连发三次消息 + 同时问一句」也不会互相堵，线程都是 daemon，闲置没有成本。
      */
-    private val executor = Executors.newFixedThreadPool(3) {
+    private val executor = Executors.newFixedThreadPool(6) {
         Thread(it, "assistant-net").apply { isDaemon = true }
     }
 
@@ -202,11 +206,6 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
             }
         }
 
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (!granted) toast(getString(R.string.status_notify_denied))
-        }
-
     /**
      * 打电话相关权限：通讯录（查号码）和直接拨号。
      *
@@ -221,6 +220,20 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
                 toast(getString(R.string.phone_perm_denied))
             }
         }
+
+    /**
+     * 逐项权限引导用的申请入口。
+     *
+     * 系统的运行时权限弹窗只能从 Activity 发起，所以 launcher 必须注册在这里；
+     * 流程（问第几项、跳过、下一项）在 [PermissionGuide] 里。
+     */
+    private val guidePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+            permissionGuide?.onRuntimeResult(result.values.any { it })
+        }
+
+    /** 装好之后逐项问权限 */
+    private var permissionGuide: PermissionGuide? = null
 
     private val apkCleanLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -298,7 +311,9 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
 
         subscribeReminder()
 
-        askNotificationPermission()
+        // 装好之后一项一项问权限（只问一次；之后用到时还会再问）
+        permissionGuide = PermissionGuide(this)
+        maybeStartPermissionGuide()
         main.postDelayed({ cleanInstallerOnce() }, 1200)
 
         if (savedInstanceState == null) {
@@ -387,6 +402,10 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
 
         aiTools = AiTools(bus)
         ai = AiChat(aiTools, config = { cloudConfig })
+        // 先把到模型服务的连接建起来，用户开口时少等一次 TLS 握手
+        executor.execute { runCatching { ai.warmUp() } }
+        // 应用目录也提前拉一遍：「打开原神」这类第一句话不必现查 PackageManager
+        executor.execute { runCatching { appCatalog.all() } }
         dispatcher = Dispatcher(
             bus = bus,
             ai = ai,
@@ -752,11 +771,92 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
      */
     private fun askAi(history: List<LlmMessage>, question: String) {
         val seq = ++turnSeq
+        resetStream()
         setThinking(getString(R.string.status_thinking))
         executor.execute {
-            val result = dispatcher.dispatch(question, history, styleHint(), NetworkState.isOnline())
+            val result = dispatcher.dispatch(
+                question,
+                history,
+                styleHint(),
+                NetworkState.isOnline(),
+                // 「先得结论再执行」：省略句补全后先说一句「接着刚才的手电筒：关掉」
+                onStep = { step -> main.post { if (seq == turnSeq) setThinking(step) } },
+                // 流式：模型吐几个字就先上屏、先开口，不必等整段
+                onDelta = { round, full -> main.post { if (seq == turnSeq) onStream(round, full) } }
+            )
             main.post { if (seq == turnSeq) onRouted(seq, result) }
         }
+    }
+
+    // ------------------------------------------------------------------ 流式
+
+    /** 正在流式上屏：收尾时把最终文本替换掉，而不是再追加一条 */
+    private var streamActive = false
+
+    /** 当前流到第几轮（0 = 直接回答，1+ = 工具做完后的总结） */
+    private var streamRound = -1
+
+    /** 已经念出去的部分（流式续念时靠它算「还差哪一截」） */
+    private var spokenText = ""
+
+    /** 上次刷气泡的时间：模型吐字很快，每来一个字都重绘会闪 */
+    private var lastStreamUiAt = 0L
+
+    private fun resetStream() {
+        streamActive = false
+        streamRound = -1
+        spokenText = ""
+        lastStreamUiAt = 0L
+    }
+
+    /**
+     * 收到一段流。
+     *
+     * @param round 第几轮。换轮说明「工具执行完了，模型在总结」，要另起一条气泡并重新念。
+     * @param full 该轮到目前为止的全文
+     */
+    private fun onStream(round: Int, full: String) {
+        if (!streamActive || round != streamRound) {
+            streamRound = round
+            spokenText = ""
+            streamActive = true
+            session.addAssistant(full)
+            chatView?.refresh()
+        } else {
+            if (!session.updateLastAssistant(full)) session.addAssistant(full)
+            val now = SystemClock.uptimeMillis()
+            if (now - lastStreamUiAt >= 110) {
+                lastStreamUiAt = now
+                chatView?.refreshLast()
+            }
+        }
+        setThinking(null)
+        speakStream(round, full)
+    }
+
+    /**
+     * 边生成边念。
+     *
+     * 只念到**最后一个句末标点**：半句话念出来最难听。
+     * 模型偶尔整段不带标点，那就攒够 40 字先念一截，别让用户一直等。
+     */
+    private fun speakStream(round: Int, full: String) {
+        if (!speakEnabled) return
+        var ready = completeSentences(full)
+        if (ready.length <= spokenText.length && full.length - spokenText.length >= 40) {
+            ready = full.take(spokenText.length + 40)
+        }
+        if (ready.length <= spokenText.length) return
+
+        val piece = ready.removePrefix(spokenText)
+        if (round == 0 && spokenText.isNotEmpty()) tts.speakMore(piece) else tts.speak(piece)
+        spokenText = ready
+    }
+
+    /** 取到最后一个句末标点（含）为止；一个都没有就返回空串 */
+    private fun completeSentences(text: String): String {
+        val end = text.indexOfLast { it == '。' || it == '！' || it == '？' || it == '!' || it == '?' || it == '\n' }
+        return if (end >= 0) text.substring(0, end + 1) else ""
     }
 
     /** 路由结果上屏：本地办的、模型答的、没办成的，三种都写成一条助手消息 */
@@ -765,6 +865,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
 
         when (result) {
             is Dispatcher.Result.Local -> {
+                resetStream()
                 setThinking(null)
                 session.addAssistant(result.reply.speech)
                 if (speakEnabled) tts.speak(result.reply.speech)
@@ -776,6 +877,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
             is Dispatcher.Result.Ask -> onAnswer(seq, result.answer)
 
             is Dispatcher.Result.Blocked -> {
+                resetStream()
                 setThinking(null)
                 // 没网 / AI 关掉这类「其实没办」，也留一条记录，用户回头看得见
                 session.addAssistant(result.message)
@@ -786,10 +888,29 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
     private fun onAnswer(seq: Int, answer: AiChat.Answer) {
         if (seq != turnSeq || isFinishing || isDestroyed) return
         setThinking(null)
-        session.addAssistant(answer.text)
+
+        /*
+         * 流式已经把字写在气泡里了，这里只把最终文本换掉（模型可能补了标点）。
+         * 没流过的（本地 400、网关拒绝流式、降级到一次性请求）才新建一条。
+         */
+        val replaced = streamActive && session.updateLastAssistant(answer.text)
+        if (replaced) chatView?.refreshLast() else session.addAssistant(answer.text)
+        // 流式期间刻意没落盘（每来几个字写一次文件太费），收尾补上
+        if (replaced) saveCurrent()
 
         if (answer.error != null && !online) updateConnUi()
-        if (speakEnabled) tts.speak(answer.text)
+        if (speakEnabled) {
+            // 已经念过的那截不再重复；剩下的接着念
+            val spoken = spokenText.isNotEmpty() && answer.text.startsWith(spokenText)
+            if (spoken) {
+                val rest = answer.text.removePrefix(spokenText)
+                if (rest.isNotBlank()) tts.speakMore(rest)
+            } else {
+                // 换了话题 / 工具重做了一遍：整段重念
+                tts.speak(answer.text)
+            }
+        }
+        resetStream()
         maybeNameConversation()
     }
 
@@ -1159,13 +1280,36 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
         }
     }
 
-    private fun askNotificationPermission() {
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
-        if (ReminderAlarm.canNotify(this)) return
+    /**
+     * 首次进入主界面：逐项问权限。
+     *
+     * 只自动弹一次（问完或者用户点了「以后都别问」就记一笔）；
+     * 设置页里的「权限检查」随时可以重跑，已经给过的会自动跳过。
+     *
+     * 延迟 600ms 是给界面一点时间落定——登录页刚跳过来就糊一个弹窗，观感很差。
+     */
+    private fun maybeStartPermissionGuide() {
         val prefs = getSharedPreferences(PREFS_ONBOARDING, MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_NOTIFY_ASKED, false)) return
-        prefs.edit().putBoolean(KEY_NOTIFY_ASKED, true).apply()
-        runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        if (prefs.getBoolean(KEY_PERM_GUIDE_DONE, false)) return
+        main.postDelayed({
+            if (!isFinishing && !isDestroyed) permissionGuide?.start()
+        }, 600)
+    }
+
+    /** 设置页「补齐权限」：随时重跑，已经给过的自动跳过 */
+    fun startPermissionGuide() {
+        permissionGuide?.start()
+    }
+
+    fun requestGuidePermissions(permissions: Array<String>) {
+        runCatching { guidePermissionLauncher.launch(permissions) }
+            .onFailure { permissionGuide?.onRuntimeResult(false) }
+    }
+
+    /** 引导结束：记一笔，下次启动不再自动弹 */
+    fun onPermissionGuideFinished() {
+        getSharedPreferences(PREFS_ONBOARDING, MODE_PRIVATE)
+            .edit().putBoolean(KEY_PERM_GUIDE_DONE, true).apply()
     }
 
     /** 装完清安装包：每个版本只跑一次 */
@@ -1192,7 +1336,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
         packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
     }.getOrDefault("")
 
-    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    internal fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
 
     // ------------------------------------------------------------------ 生命周期
 
@@ -1269,7 +1413,9 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
 
     private companion object {
         const val PREFS_ONBOARDING = "onboarding"
-        const val KEY_NOTIFY_ASKED = "notify_asked"
+
+        /** 逐项权限引导问完没有（只影响「下次启动还自动弹不弹」） */
+        const val KEY_PERM_GUIDE_DONE = "perm_guide_done"
         const val KEY_APK_CLEAN = "apk_clean_"
         const val EXTRA_QUERY = "query"
 

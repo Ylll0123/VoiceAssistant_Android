@@ -154,4 +154,9 @@
     <string name="perm_later">先不用</string>
     <string name="perm_open_failed">打不开设置页，到系统设置里手动找一下。</string>
     <string name="perm_granted">权限开好了，再说一次就行。</string>
+
+    <!-- 权限引导：装好之后一项一项问 -->
+    <string name="settings_permissions">补齐权限</string>
+    <string name="settings_permissions_desc">只问还没给的，逐个弹系统确认</string>
+    <string name="perm_guide_done">权限问完了，可以开始用了。</string>
 </resources>

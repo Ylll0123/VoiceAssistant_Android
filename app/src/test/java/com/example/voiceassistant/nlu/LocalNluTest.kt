@@ -431,6 +431,30 @@ class LocalNluTest {
         assertNull(service("网络不好"))
     }
 
+    // ------------------------------------------------------------ 高频查询
+
+    @Test
+    fun `电量和亮度音量这类高频问题本地秒回`() {
+        // 问电量不该每次都绕一趟大模型：它可能答「我无法查看电量」
+        assertEquals("device/battery", service("还有多少电"))
+        assertEquals("device/battery", service("电量够不够"))
+        assertEquals("device/battery", service("手机还有几格电"))
+        // 「电池健康」属于需要解释的问题，交回模型
+        assertNull(service("电池健康度怎么样"))
+        // 「充电」不是问电量
+        assertNull(service("帮我充电提醒"))
+
+        // 只查不改
+        assertEquals("query", args("亮度多少", "action"))
+        assertEquals("device/brightness", service("现在亮度多少"))
+        assertEquals("current", args("现在音量多少", "action"))
+        assertEquals("audio/volume_ctrl", service("音量现在多少"))
+
+        // 带数字的仍然是「调」
+        assertEquals("60", args("亮度调到60", "percent"))
+        assertEquals("30", args("音量调到30", "percent"))
+    }
+
     // ------------------------------------------------------------ 该放行的
 
     @Test

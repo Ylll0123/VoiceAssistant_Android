@@ -311,6 +311,20 @@ class ChatFragment : Fragment(), ChatSessionView {
         scrollToBottom()
     }
 
+    /**
+     * 流式回答时只刷最后一条。
+     *
+     * 用户往上翻看历史时不要硬把他拽回底部——只有本来就贴着底才跟着滚。
+     */
+    override fun refreshLast() {
+        val wasAtBottom = lastVisible() >= adapter.itemCount - 2
+        adapter.submitLast(host.session.messages)
+        if (wasAtBottom) scrollToBottom()
+    }
+
+    private fun lastVisible(): Int =
+        (rvMessages.layoutManager as? LinearLayoutManager)?.findLastVisibleItemPosition() ?: -1
+
     override fun clearInput() {
         etInput.setText("")
         resetListening()
@@ -372,6 +386,9 @@ class ChatFragment : Fragment(), ChatSessionView {
 /** 对话页需要 Activity 提供的那几个动作，单独抽出来方便测试替身 */
 interface ChatSessionView {
     fun refresh()
+
+    /** 流式回答：只更新最后一条，不整表重绘 */
+    fun refreshLast()
     fun clearInput()
     fun focusInput()
     fun startEdit(index: Int): Boolean

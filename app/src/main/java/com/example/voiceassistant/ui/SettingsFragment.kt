@@ -300,6 +300,10 @@ class SettingsFragment : Fragment() {
         requireView().findViewById<MaterialButton>(R.id.btnLogout).setOnClickListener {
             confirmLogout()
         }
+        // 权限检查：装好时问过一遍，这里随时重跑；已经给过的会自动跳过
+        requireView().findViewById<android.view.View>(R.id.rowPermissions).setOnClickListener {
+            host.startPermissionGuide()
+        }
     }
 
     private fun confirmReset() {

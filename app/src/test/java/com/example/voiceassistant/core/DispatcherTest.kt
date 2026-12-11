@@ -34,8 +34,13 @@ class DispatcherTest {
         override val name = serviceName
         override val summary = "测试用"
         var calls = 0
+
+        /** 最近一次收到的参数：验「关掉」到底关的是哪个、动作对不对 */
+        var lastArgs: BusArgs? = null
+
         override fun invoke(args: BusArgs): BusReply {
             calls++
+            lastArgs = args
             return BusReply.ok("办好了")
         }
     }
@@ -166,6 +171,34 @@ class DispatcherTest {
 
         assertTrue(result is Dispatcher.Result.Blocked)
         assertTrue((result as Dispatcher.Result.Blocked).message.contains("没联网"))
+    }
+
+    // ------------------------------------------------------------ 接着上一句
+
+    @Test
+    fun `说关掉就接着上一条动作`() {
+        dispatch("打开手电筒")
+        assertEquals("on", torch.lastArgs?.str("action"))
+
+        val result = dispatch("关掉")
+        assertEquals("device/flashlight", (result as Dispatcher.Result.Local).service)
+        assertEquals("off", torch.lastArgs?.str("action"))
+    }
+
+    @Test
+    fun `补全之前先把结论说出来`() {
+        dispatch("打开手电筒")
+        var step = ""
+        dispatcher.dispatch("关掉", emptyList(), "", true, onStep = { step = it })
+        // 「先得出对话结论，再执行命令」：界面要能看见它理解成了哪个对象
+        assertTrue("应该报告接的是手电筒，实际是：$step", step.contains("手电筒"))
+    }
+
+    @Test
+    fun `没有上文时关掉交给大模型去问`() {
+        LlmSwitch.set(false)
+        val result = dispatch("关掉")
+        assertTrue(result is Dispatcher.Result.Blocked)
     }
 
     @Test
