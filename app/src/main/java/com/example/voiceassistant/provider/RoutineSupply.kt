@@ -61,18 +61,21 @@ class RoutineSupply(
     private fun run(): Supply = object : Supply {
         override val name = "routine/run"
         override val summary =
-            "执行一个场景，一次做完一串操作。参数 name 取：睡觉 / 起床 / 出门 / 专注 / 回家 / 找手机 / 会议。" +
+            "执行一个场景，一次做完一串操作。参数 name 取：睡觉 / 起床 / 出门 / 专注 / 回家 / 找手机。" +
                 "destination 可选，给出门模式导航到哪儿（默认「公司」）。"
 
         override fun invoke(args: BusArgs): BusReply {
             val key = args.str("name")?.trim()
-                ?: return BusReply.fail("要做哪个场景？睡觉、起床、出门、专注、回家、找手机、会议。")
+                ?: return BusReply.fail("要做哪个场景？睡觉、起床、出门、专注、回家、找手机。")
 
             val routine = routines(args).firstOrNull { it.name == key || it.aliases.contains(key) }
                 ?: return BusReply.fail("没有「$key」这个场景。现在有：${routines(args).joinToString("、") { it.name }}。")
 
             val done = mutableListOf<String>()
             val failed = mutableListOf<String>()
+            // 哪一步是因为缺权限没成的：带出去让界面弹说明、跳授权页——
+            // 否则用户只看到「勿扰没成」，不知道去哪儿把它打开
+            var needPermission: String? = null
 
             routine.steps(args).forEach { step ->
                 val reply = runCatching { call(step.service, step.args) }
@@ -81,6 +84,7 @@ class RoutineSupply(
                     done.add(step.okText)
                 } else {
                     failed.add("${step.label}没成（${reply.speech}）")
+                    if (needPermission == null) needPermission = reply.data["need_permission"]
                 }
             }
 
@@ -94,10 +98,12 @@ class RoutineSupply(
                     append("。")
                 }
             }
+            val data = mutableMapOf("failed" to failed.size.toString())
+            needPermission?.let { data["need_permission"] = it }
             return BusReply(
                 ok = failed.isEmpty(),
                 speech = speech,
-                data = mapOf("failed" to failed.size.toString())
+                data = data
             )
         }
     }
@@ -205,23 +211,6 @@ class RoutineSupply(
                     ),
                     Step("system/vibrate", BusArgs.of("ms" to "1500"), "震了一下", "震动"),
                     Step("audio/tts_speak", BusArgs.of("text" to "我在这儿，我在这儿。"), "也出声了", "出声")
-                )
-            }
-        ),
-        Routine(
-            name = "会议",
-            aliases = listOf("会议", "开会", "开会模式"),
-            description = "开勿扰、静音、调暗",
-            steps = { _ ->
-                listOf(
-                    Step("system/dnd", BusArgs.of("action" to "on"), "勿扰打开了", "勿扰"),
-                    Step(
-                        "audio/volume_ctrl",
-                        BusArgs.of("percent" to "0", "stream" to "ring"),
-                        "铃声静了",
-                        "铃声"
-                    ),
-                    Step("device/brightness", BusArgs.of("percent" to "30"), "亮度调到 30%", "亮度")
                 )
             }
         )

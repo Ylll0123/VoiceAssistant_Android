@@ -289,6 +289,10 @@ class AiTools(private val bus: ServiceBus) {
       "platform":{"type":"string","enum":["wechat","qq"],"description":"用户说 QQ/企鹅 就填 qq，否则 wechat"}
     }}}},
   {"type":"function","function":{
+    "name":"system_read_screen",
+    "description":"读当前屏幕上的文字并告诉用户（需要读屏在线）。用户问「屏幕上写了什么」「读一下这个页面」，或先打开某个应用再看页面内容时调用。",
+    "parameters":{"type":"object","properties":{}}}},
+  {"type":"function","function":{
     "name":"system_screenshot",
     "description":"截屏存相册（需要读屏在线）；失败照实说。",
     "parameters":{"type":"object","properties":{}}}},
@@ -344,9 +348,9 @@ class AiTools(private val bus: ServiceBus) {
     }}}},
   {"type":"function","function":{
     "name":"routine_run",
-    "description":"执行场景（睡觉/起床/出门/专注/回家/找手机/会议）。不要拆成单项工具。destination 只给「出门」用。",
+    "description":"执行场景（睡觉/起床/出门/专注/回家/找手机）。不要拆成单项工具。destination 只给「出门」用。",
     "parameters":{"type":"object","properties":{
-      "name":{"type":"string","enum":["睡觉","起床","出门","专注","回家","找手机","会议"],"description":"场景名"},
+      "name":{"type":"string","enum":["睡觉","起床","出门","专注","回家","找手机"],"description":"场景名"},
       "destination":{"type":"string","description":"出门模式导航到哪儿，默认「公司」"}
     },"required":["name"]}}},
   {"type":"function","function":{

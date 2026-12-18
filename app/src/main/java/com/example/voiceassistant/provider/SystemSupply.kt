@@ -11,6 +11,7 @@ import com.example.voiceassistant.bus.BusReply
 import com.example.voiceassistant.bus.Supply
 import com.example.voiceassistant.service.ScreenCapture
 import com.example.voiceassistant.im.ImAccessibilityService
+import com.example.voiceassistant.im.ScreenReader
 import com.example.voiceassistant.service.UiLaunch
 
 /**
@@ -45,9 +46,38 @@ class SystemSupply(
         get() = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
     val all: List<Supply> = listOf(
-        screenshot(), clipboardSupply(), dnd(), camera(),
+        readScreen(), screenshot(), clipboardSupply(), dnd(), camera(),
         lockScreen(), globalAction(), storage(), deviceInfo(), vibrate()
     )
+
+    // ------------------------------------------------------------------ 读屏
+
+    /**
+     * 读当前屏幕上的文字。
+     *
+     * 走读屏服务拿前台窗口的节点文字（[ScreenReader]），不截图、不联网。
+     * 组合用法是「打开 XX，读一下屏幕上写了什么」：模型先调打开应用，
+     * 这时我们已经在后台，读到的就是那个应用的页面。
+     * 没连读屏服务时回执带 `need_permission=accessibility`，界面会弹说明再跳设置页。
+     */
+    private fun readScreen(): Supply = object : Supply {
+        override val name = "system/read_screen"
+        override val summary = "读当前屏幕上的文字并念出来。需要读屏能力在线；读不到会如实说。"
+
+        override fun invoke(args: BusArgs): BusReply {
+            val service = ImAccessibilityService.instance
+                ?: return BusReply.fail(
+                    "读屏要用读屏能力，现在还没连上，读不了。",
+                    "need_permission" to "accessibility"
+                )
+
+            val result = ScreenReader.read(service, app)
+            if (result == null || result.speech.isBlank()) {
+                return BusReply.fail("这个页面上没读到文字，可能是图片或视频。")
+            }
+            return BusReply.ok(result.speech, "text" to result.text)
+        }
+    }
 
     // ------------------------------------------------------------------ 截屏
 

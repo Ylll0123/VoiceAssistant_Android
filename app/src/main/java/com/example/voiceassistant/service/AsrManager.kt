@@ -60,8 +60,14 @@ class AsrManager(context: Context) {
     /** 系统是否提供语音识别服务 */
     fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(appContext)
 
-    /** 开始一次识别；调用前需已获得 RECORD_AUDIO 权限 */
-    fun start() {
+    /**
+     * 开始一次识别；调用前需已获得 RECORD_AUDIO 权限。
+     *
+     * @param preferOffline 没网时传 true，请识别器优先走本机离线模型。
+     *        是否真能离线识别取决于手机里装没装中文离线包；没有时识别器会报错，
+     *        界面按原有错误提示照实说。
+     */
+    fun start(preferOffline: Boolean = false) {
         if (isListening) return
         if (!isAvailable()) {
             listener?.onError("这台设备没有可用的语音识别服务")
@@ -104,6 +110,7 @@ class AsrManager(context: Context) {
                 MIN_LENGTH_MS
             )
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
+            if (preferOffline) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
 
         lastPartial = ""

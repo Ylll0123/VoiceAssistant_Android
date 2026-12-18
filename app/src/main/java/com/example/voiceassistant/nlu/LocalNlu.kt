@@ -79,6 +79,7 @@ object LocalNlu {
             ?: screenshot(text)
             ?: camera(text)
             ?: clipboardRule(text)
+            ?: readScreen(text)
             ?: dnd(text)
             ?: repeatAnswer(text)
             ?: retryLast(text)
@@ -338,6 +339,25 @@ object LocalNlu {
         if (text.contains("翻译")) return null
         if (CAMERA_WORDS.none { text.contains(it) }) return null
         return Hit("system/camera", BusArgs.EMPTY)
+    }
+
+    /**
+     * 读屏：「读一下屏幕上有什么」「这个页面上写的什么」「把屏幕上的字念出来」。
+     *
+     * 只认**整句都在让读屏**的说法。句子里带「打开 / 先 / 再」的直接放行给大模型——
+     * 「打开设置再读一下屏幕」是一条两步工序，本地规则只该认领单步，否则会把
+     * 前半句吞掉、读到的是我们自己的界面。
+     */
+    private fun readScreen(text: String): Hit? {
+        // 这些词里的「屏幕 / 读 / 念」说的是别的事（亮度、截屏、锁屏、剪贴板……）
+        if (READ_SCREEN_SKIP.any { text.contains(it) }) return null
+        // 两步工序交给模型拆：「打开 X 再读一下屏幕」
+        if (text.contains("打开") || text.contains("先") || text.contains("再去")) return null
+
+        val wanted = READ_SCREEN_ASKS.any { it.containsMatchIn(text) } ||
+            text == "读屏" || text == "读一下屏" || text == "读个屏"
+        if (!wanted) return null
+        return Hit("system/read_screen", BusArgs.EMPTY)
     }
 
     /**
@@ -911,8 +931,7 @@ object LocalNlu {
         "出门" to listOf("出门", "上班", "我走了", "去公司"),
         "专注" to listOf("专注", "番茄钟", "番茄"),
         "回家" to listOf("回家", "到家了"),
-        "找手机" to listOf("找手机", "手机在哪", "我的手机在哪", "手机放哪了"),
-        "会议" to listOf("会议", "开会")
+        "找手机" to listOf("找手机", "手机在哪", "我的手机在哪", "手机放哪了")
     )
 
     /** 「五分钟」「5 分钟」都要认 */
@@ -981,6 +1000,27 @@ object LocalNlu {
 
     /** 「拍张照」「照相」 */
     private val CAMERA_WORDS = listOf("拍照", "照相", "拍张照", "拍个照", "拍一张")
+
+    /**
+     * 读屏的三种句式：
+     * 1. 带动词：「读一下屏幕上有什么」「帮我看看这个页面」
+     * 2. 直接问：「屏幕上写的什么」「这上面写了啥」「页面上有什么内容」
+     * 3. 动词在后：「把屏幕上的字念出来」「屏幕上这些字读一下」
+     */
+    private val READ_SCREEN_ASKS = listOf(
+        Regex("(读|念|看看|看一下|瞧瞧|说说|告诉我).{0,8}(屏幕|页面|这上面|这页|界面|当前页)"),
+        Regex(
+            "(屏幕|页面|这上面|这页|界面)(上|里|中)?(都)?(写(了|的|得)?(是)?(什么|啥)|" +
+                "显示(了|的)?(是什么|什么)|有(什么|啥)|是(什么|啥)|讲了(什么|啥)|内容是什么)"
+        ),
+        Regex("(屏幕|页面|这上面|这页|界面)(上|里|中)?.{0,8}(读|念)(一下|出来|一遍|给我|给我听)")
+    )
+
+    /** 句子里出现这些词时，「屏幕 / 读 / 念」说的是别的东西，不认领 */
+    private val READ_SCREEN_SKIP = listOf(
+        "亮度", "截屏", "截图", "截个屏", "锁屏", "息屏", "常亮", "手电", "旋转",
+        "剪贴板", "怎么", "如何", "设置", "权限", "服务", "能力", "翻译", "阅读模式"
+    )
 
     /** 「勿扰」「免打扰」——注意这是系统通知拦截，不是静音 */
     private val DND_WORDS = listOf("勿扰", "免打扰", "打扰模式")

@@ -149,6 +149,7 @@
     <string name="perm_title">권한이 필요합니다</string>
     <string name="perm_dnd_message">방해 금지 모드를 바꾸려면 알림 정책 접근 권한이 필요합니다. 허용하면 알림을 실제로 끌 수 있습니다(지금은 볼륨만 낮출 수 있습니다). 설정에서 HardlySeek 스위치를 켜 주세요.</string>
     <string name="perm_write_message">화면 밝기, 자동 회전, 화면 꺼짐 시간을 바꾸려면 시스템 설정 수정 권한이 필요합니다. 허용하면 매번 설정에 들어가지 않고 바로 바꿀 수 있습니다.</string>
+    <string name="perm_accessibility_message">화면의 글 읽기(스크린샷, 화면 잠금, 위챗/QQ 입력 포함)에는 화면 읽기 서비스가 필요합니다. 시스템 설정의 접근성에서 HardlySeek를 켜 주세요.</string>
     <string name="perm_go">설정 열기</string>
     <string name="perm_later">나중에</string>
     <string name="perm_open_failed">설정 화면을 열 수 없습니다. 시스템 설정에서 직접 찾아 주세요.</string>

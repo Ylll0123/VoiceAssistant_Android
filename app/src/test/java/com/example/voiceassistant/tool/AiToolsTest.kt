@@ -53,7 +53,7 @@ class AiToolsTest {
                 "study_word_query", "study_word_review",
                 "gen_short_sentence",
                 "msg_send_text", "msg_query_can_send",
-                "system_screenshot", "system_clipboard", "system_dnd", "system_camera",
+                "system_read_screen", "system_screenshot", "system_clipboard", "system_dnd", "system_camera",
                 "system_lock_screen", "system_global_action", "system_storage",
                 "system_device_info", "system_vibrate",
                 "msg_query_history",

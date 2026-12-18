@@ -57,7 +57,14 @@ class Dispatcher(
      * 交给外面注入（`AppCatalog`）：本地代码跑不了 PackageManager 单测，
      * 但「打开原神」这种常用表外的应用也得在本地认出来，不必绕一趟大模型。
      */
-    private val appMatcher: ((String) -> Boolean)? = null
+    private val appMatcher: ((String) -> Boolean)? = null,
+    /**
+     * 没联网时的本机问答兜底（离线常识 + 之前联网答过的缓存）。
+     *
+     * 由界面注入：本地 FAQ 是纯函数，缓存要读 SharedPreferences，这一层不碰 Android，
+     * 单测传个假回调就能验证「离线也会先试着答」。
+     */
+    private val offlineAnswer: ((String) -> String?)? = null
 ) {
 
     /** 一句话的处理结果 */
@@ -143,9 +150,15 @@ class Dispatcher(
             )
         }
 
-        // ④ 没网就别发请求了，省得等超时
+        // ④ 没网就别发请求了：先试本机离线问答（常识 / 之前答过的缓存），
+        //    都没有才如实说答不了，并把还能用的本机能力点出来
         if (!online) {
-            return Result.Blocked("现在没联网，问答用不了。")
+            offlineAnswer?.invoke(input)?.takeIf { it.isNotBlank() }?.let { answer ->
+                return Result.Local("offline/answer", BusReply.ok(answer))
+            }
+            return Result.Blocked(
+                "现在没联网，这个问题我答不了。闹钟、手电、音量、算数、换算这些本机操作照常能用。"
+            )
         }
 
         // ⑤ 交给大模型。把「刚才动过什么」一并写进 system，模型才能接住省略句

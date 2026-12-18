@@ -149,6 +149,7 @@
     <string name="perm_title">権限が必要です</string>
     <string name="perm_dnd_message">おやすみモードの切り替えには通知ポリシーへのアクセス権限が必要です。許可すると通知を実際に止められます（今は音量を下げることしかできません）。設定で HardlySeek のスイッチをオンにしてください。</string>
     <string name="perm_write_message">画面の明るさ・自動回転・画面オフ時間の変更にはシステム設定の変更権限が必要です。許可すると毎回設定を開かずに直接切り替えられます。</string>
+    <string name="perm_accessibility_message">画面の文字を読む（ほかスクリーンショット、画面ロック、WeChat/QQ への入力）には画面読み取りサービスが必要です。システム設定のユーザー補助で HardlySeek をオンにしてください。</string>
     <string name="perm_go">設定を開く</string>
     <string name="perm_later">あとで</string>
     <string name="perm_open_failed">設定画面を開けませんでした。システム設定から手動で探してください。</string>

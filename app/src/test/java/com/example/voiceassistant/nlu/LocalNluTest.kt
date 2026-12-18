@@ -38,13 +38,36 @@ class LocalNluTest {
         assertEquals("睡觉", args("我要睡了", "name"))
         assertEquals("睡觉", args("晚安", "name"))
         assertEquals("找手机", args("手机在哪", "name"))
-        assertEquals("会议", args("开会模式", "name"))
+        assertEquals("起床", args("起床模式", "name"))
+
+        // 只有六种场景：没有会议模式，也不认「开会」
+        assertNull(service("会议模式"))
+        assertNull(service("开会模式"))
+        assertNull(service("开会"))
 
         // 「八点叫我起床」是闹钟，不是起床场景
         assertEquals("schedule/add_alarm", service("八点叫我起床"))
     }
 
     // ------------------------------------------------------------ 系统开关
+
+    @Test
+    fun `截个屏是截图 读屏幕是读屏`() {
+        assertEquals("system/screenshot", service("截个屏"))
+        assertEquals("system/read_screen", service("读一下屏幕上有什么"))
+        assertEquals("system/read_screen", service("屏幕上写的什么"))
+        assertEquals("system/read_screen", service("帮我看看这个页面上写了什么"))
+        assertEquals("system/read_screen", service("把屏幕上这些字念出来"))
+        assertEquals("system/read_screen", service("读屏"))
+
+        // 带「怎么 / 权限 / 服务」是在问方法，不是让读
+        assertNull(service("怎么打开读屏权限"))
+        assertNull(service("读屏服务是什么"))
+        // 含「屏幕」两个字的其它指令不能被读屏抢走
+        assertEquals("device/brightness", service("屏幕亮度调到50"))
+        // 两步工序交给大模型拆
+        assertNull(service("打开设置再读一下屏幕上有什么"))
+    }
 
     @Test
     fun `锁屏和多久锁屏是两件事`() {

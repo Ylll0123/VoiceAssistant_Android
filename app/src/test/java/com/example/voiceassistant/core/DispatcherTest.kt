@@ -173,6 +173,25 @@ class DispatcherTest {
         assertTrue((result as Dispatcher.Result.Blocked).message.contains("没联网"))
     }
 
+    @Test
+    fun `没网时先用离线问答兜底`() {
+        val offline = Dispatcher(
+            bus, ai, pending, now = { now },
+            offlineAnswer = { q -> if (q.contains("你是谁")) "我是 HardlySeek。" else null }
+        )
+        val hit = offline.dispatch("你是谁", emptyList(), "", false)
+        assertTrue(hit is Dispatcher.Result.Local)
+        assertEquals("offline/answer", (hit as Dispatcher.Result.Local).service)
+        assertEquals("我是 HardlySeek。", hit.reply.speech)
+
+        // 离线却也答不上来：如实说没联网，并点明本机能力照常能用
+        val miss = offline.dispatch("解释一下傅里叶变换", emptyList(), "", false)
+        assertTrue(miss is Dispatcher.Result.Blocked)
+        val msg = (miss as Dispatcher.Result.Blocked).message
+        assertTrue(msg.contains("没联网"))
+        assertTrue(msg.contains("算数"))
+    }
+
     // ------------------------------------------------------------ 接着上一句
 
     @Test

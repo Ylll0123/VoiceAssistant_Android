@@ -150,6 +150,7 @@
     <string name="perm_title">需要一项权限</string>
     <string name="perm_dnd_message">改「勿扰」要系统的勿扰权限：允许之后，我才能真的把通知静下来（现在只能调音量）。去设置里打开 HardlySeek 的开关就行。</string>
     <string name="perm_write_message">改亮度、自动旋转、息屏时间要「修改系统设置」权限。允许之后这些开关能直接调，不用你每次去设置里点。</string>
+    <string name="perm_accessibility_message">读屏幕上的字（还有截屏、锁屏、给微信/QQ 填字）都要用到读屏服务。开启之后我才能读当前页面的内容；到系统设置的无障碍里把「HardlySeek 语音操作」打开就行。</string>
     <string name="perm_go">去开启</string>
     <string name="perm_later">先不用</string>
     <string name="perm_open_failed">打不开设置页，到系统设置里手动找一下。</string>

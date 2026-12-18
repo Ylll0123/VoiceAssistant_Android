@@ -40,9 +40,11 @@ import com.example.voiceassistant.core.AssistantMode
 import com.example.voiceassistant.core.CloudLlmBridge
 import com.example.voiceassistant.core.Dispatcher
 import com.example.voiceassistant.core.LlmSwitch
+import com.example.voiceassistant.im.ImAccessibilityService
 import com.example.voiceassistant.im.ImAutomator
 import com.example.voiceassistant.im.ImPlatform
 import com.example.voiceassistant.nlu.LocalNlu
+import com.example.voiceassistant.nlu.OfflineQa
 import com.example.voiceassistant.provider.AudioSupply
 import com.example.voiceassistant.provider.ContextSupply
 import com.example.voiceassistant.provider.DeviceSupply
@@ -60,6 +62,7 @@ import com.example.voiceassistant.data.ChatMessage
 import com.example.voiceassistant.data.ChatSession
 import com.example.voiceassistant.data.Conversation
 import com.example.voiceassistant.data.ConversationStore
+import com.example.voiceassistant.data.QaCache
 import com.example.voiceassistant.data.LocaleHelper
 import com.example.voiceassistant.handler.llm.CloudLlmHandler
 import com.example.voiceassistant.installer.ApkCleaner
@@ -110,6 +113,9 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
 
     lateinit var asr: AsrManager
         private set
+
+    /** 离线问答缓存：联网答过的普通问题，断网后还能再答一次 */
+    private lateinit var qaCache: QaCache
 
     lateinit var tts: TtsManager
         private set
@@ -280,6 +286,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
         Reminders.install(this)
         NetworkState.init(this)
 
+        qaCache = QaCache(this)
         asr = AsrManager(this).also { it.listener = this }
         tts = TtsManager(this).also { it.listener = this }
         restoreSettings()
@@ -411,7 +418,12 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
             ai = ai,
             msg = msgSupply,
             // 常用表之外的应用（原神、学习通……）也走本地，不必绕一趟大模型
-            appMatcher = { appCatalog.matches(it) }
+            appMatcher = { appCatalog.matches(it) },
+            // 离线问答：固定常识直接答；答不了再看之前联网时有没有答过同一句
+            offlineAnswer = { q ->
+                OfflineQa.answer(q)
+                    ?: qaCache.recall(q)?.let { QaCache.RECALL_PREFIX + it }
+            }
         )
     }
 
@@ -723,6 +735,9 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
             manager?.isNotificationPolicyAccessGranted == true
         }
         Settings.ACTION_MANAGE_WRITE_SETTINGS -> Settings.System.canWrite(this)
+        // 读屏服务刚在设置里勾上，系统 bind 过来要一点时间：连上了或系统已勾选都算
+        Settings.ACTION_ACCESSIBILITY_SETTINGS ->
+            ImAccessibilityService.connected || ImAccessibilityService.enabledInSystem(this)
         else -> false
     }
 
@@ -784,7 +799,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
                 // 流式：模型吐几个字就先上屏、先开口，不必等整段
                 onDelta = { round, full -> main.post { if (seq == turnSeq) onStream(round, full) } }
             )
-            main.post { if (seq == turnSeq) onRouted(seq, result) }
+            main.post { if (seq == turnSeq) onRouted(seq, result, question) }
         }
     }
 
@@ -860,7 +875,7 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
     }
 
     /** 路由结果上屏：本地办的、模型答的、没办成的，三种都写成一条助手消息 */
-    private fun onRouted(seq: Int, result: Dispatcher.Result) {
+    private fun onRouted(seq: Int, result: Dispatcher.Result, question: String = "") {
         if (seq != turnSeq || isFinishing || isDestroyed) return
 
         when (result) {
@@ -874,20 +889,26 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
                 maybeNameConversation()
             }
 
-            is Dispatcher.Result.Ask -> onAnswer(seq, result.answer)
+            is Dispatcher.Result.Ask -> onAnswer(seq, result.answer, question)
 
             is Dispatcher.Result.Blocked -> {
                 resetStream()
                 setThinking(null)
                 // 没网 / AI 关掉这类「其实没办」，也留一条记录，用户回头看得见
                 session.addAssistant(result.message)
+                // 语音输入时这句也得念出来，否则离线后只看到字、听不到回应
+                if (speakEnabled) tts.speak(result.message)
             }
         }
     }
 
-    private fun onAnswer(seq: Int, answer: AiChat.Answer) {
+    private fun onAnswer(seq: Int, answer: AiChat.Answer, question: String = "") {
         if (seq != turnSeq || isFinishing || isDestroyed) return
         setThinking(null)
+        // 普通问答答成功就记一份：下次断网还能答同一句（工具类操作不记）
+        if (answer.error == null && answer.usedTools.isEmpty() && question.isNotBlank()) {
+            qaCache.remember(question, answer.text)
+        }
 
         /*
          * 流式已经把字写在气泡里了，这里只把最终文本换掉（模型可能补了标点）。
@@ -1028,7 +1049,8 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
             return
         }
         tts.stop()
-        asr.start()
+        // 没网时让系统识别器尽量用离线模型；有没有离线中文包取决于手机
+        asr.start(preferOffline = !NetworkState.isOnline())
     }
 
     override fun onReady() {
@@ -1183,6 +1205,12 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
                 R.string.perm_write_message,
                 Settings.ACTION_MANAGE_WRITE_SETTINGS,
                 withPackage = true
+            )
+            // 读屏（无障碍）页不支持带包名直达，只能打开总列表让用户勾选
+            "accessibility" -> promptSpecialPermission(
+                R.string.perm_accessibility_message,
+                Settings.ACTION_ACCESSIBILITY_SETTINGS,
+                withPackage = false
             )
             else -> promptPhonePermission(kind)
         }

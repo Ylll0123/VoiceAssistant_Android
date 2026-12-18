@@ -149,6 +149,7 @@
     <string name="perm_title">One permission needed</string>
     <string name="perm_dnd_message">Do Not Disturb needs the system DND access. Once granted I can actually silence notifications (right now I can only lower the volume). Turn on the switch for HardlySeek in Settings.</string>
     <string name="perm_write_message">Changing brightness, auto-rotate and screen timeout needs the Modify system settings permission. Once granted I can switch them directly instead of sending you to Settings every time.</string>
+    <string name="perm_accessibility_message">Reading on-screen text (and screenshots, locking the screen, filling WeChat/QQ) uses the screen-reading service. Turn on HardlySeek under Accessibility in system settings so I can read the current page.</string>
     <string name="perm_go">Open settings</string>
     <string name="perm_later">Not now</string>
     <string name="perm_open_failed">Cannot open the settings page. Please find it in system settings.</string>
