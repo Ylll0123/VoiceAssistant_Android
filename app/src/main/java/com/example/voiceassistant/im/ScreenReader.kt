@@ -38,8 +38,8 @@ object ScreenReader {
         val password: Boolean = false
     )
 
-    /** 读到的结果：念出来的句子 + 完整文字（按行） */
-    data class Result(val speech: String, val text: String)
+    /** 读到的结果：念出来的句子 + 完整文字（按行）+ 读的是哪个应用的窗口 */
+    data class Result(val speech: String, val text: String, val packageName: String? = null)
 
     /** 朗读上限：再长就截断，末尾提示后面还有 */
     const val MAX_SPEECH = 480
@@ -69,10 +69,11 @@ object ScreenReader {
         val pkg = runCatching { root.packageName?.toString() }.getOrNull()
         val (lines, hidden) = merge(entries)
         android.util.Log.d(TAG, "read: pkg=$pkg children=${root.childCount} entries=${entries.size} lines=${lines.size}")
-        if (lines.isEmpty()) return Result("", "")
+        if (lines.isEmpty()) return Result("", "", pkg)
         return Result(
             speech = speech(appLabel(app, pkg), lines, hidden),
-            text = lines.joinToString("\n")
+            text = lines.joinToString("\n"),
+            packageName = pkg
         )
     }
 

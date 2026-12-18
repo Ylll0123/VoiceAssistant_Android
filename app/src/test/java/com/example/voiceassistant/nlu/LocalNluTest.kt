@@ -65,8 +65,14 @@ class LocalNluTest {
         assertNull(service("读屏服务是什么"))
         // 含「屏幕」两个字的其它指令不能被读屏抢走
         assertEquals("device/brightness", service("屏幕亮度调到50"))
-        // 两步工序交给大模型拆
-        assertNull(service("打开设置再读一下屏幕上有什么"))
+        // 两步工序本机直接做：先打开应用，再读那个页面
+        assertEquals("system/open_and_read", service("打开设置再读一下屏幕上有什么"))
+        assertEquals("设置", args("打开设置，再读一下屏幕上写什么", "name"))
+        assertEquals("system/open_and_read", service("打开计算器然后读一下屏幕上有什么"))
+        assertEquals("计算器", args("打开计算器然后读一下屏幕上有什么", "name"))
+        // 严格模式下带「然后」也不丢：它本身就是一件两段式的事
+        val strict = LocalNlu.route("打开设置，然后读一下屏幕上写了什么", now, strict = true)
+        assertEquals("system/open_and_read", strict?.service)
     }
 
     @Test

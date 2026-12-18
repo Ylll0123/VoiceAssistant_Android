@@ -50,6 +50,7 @@ import com.example.voiceassistant.provider.ContextSupply
 import com.example.voiceassistant.provider.DeviceSupply
 import com.example.voiceassistant.provider.GenSupply
 import com.example.voiceassistant.provider.MsgSupply
+import com.example.voiceassistant.provider.OpenReadSupply
 import com.example.voiceassistant.provider.PhoneSupply
 import com.example.voiceassistant.provider.RoutineSupply
 import com.example.voiceassistant.provider.SystemSupply
@@ -405,6 +406,13 @@ class VoiceAssistantActivity : AppCompatActivity(), AsrManager.Listener, TtsMana
          */
         bus.registerAll(
             *RoutineSupply(call = { service, args -> bus.call(service, args) }).all.toTypedArray()
+        )
+        // 「打开某个应用再读一下屏幕」：本机两步走完，不让模型拆（它经常只回一句不动手）
+        bus.registerAll(
+            *OpenReadSupply(
+                ownPackage = packageName,
+                call = { service, args -> bus.call(service, args) }
+            ).all.toTypedArray()
         )
 
         aiTools = AiTools(bus)

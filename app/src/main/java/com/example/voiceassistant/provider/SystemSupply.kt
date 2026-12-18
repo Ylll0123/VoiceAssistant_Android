@@ -75,7 +75,11 @@ class SystemSupply(
             if (result == null || result.speech.isBlank()) {
                 return BusReply.fail("这个页面上没读到文字，可能是图片或视频。")
             }
-            return BusReply.ok(result.speech, "text" to result.text)
+            return BusReply.ok(
+                result.speech,
+                "text" to result.text,
+                "package" to (result.packageName ?: "")
+            )
         }
     }
 

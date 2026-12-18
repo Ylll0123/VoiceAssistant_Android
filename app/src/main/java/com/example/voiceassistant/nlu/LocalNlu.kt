@@ -79,6 +79,7 @@ object LocalNlu {
             ?: screenshot(text)
             ?: camera(text)
             ?: clipboardRule(text)
+            ?: openThenRead(text)
             ?: readScreen(text)
             ?: dnd(text)
             ?: repeatAnswer(text)
@@ -125,7 +126,9 @@ object LocalNlu {
         "msg/send_text",
         "tool/days_until",
         "system/storage",
-        "system/device_info"
+        "system/device_info",
+        // 「打开 X 再读一下屏幕」本身就是一件两段式的事，带「然后」也不能当成复合句丢掉
+        "system/open_and_read"
     )
 
     /**
@@ -339,6 +342,26 @@ object LocalNlu {
         if (text.contains("翻译")) return null
         if (CAMERA_WORDS.none { text.contains(it) }) return null
         return Hit("system/camera", BusArgs.EMPTY)
+    }
+
+    /**
+     * 两步工序：「打开设置，再读一下屏幕上写了什么」。
+     *
+     * 必须排在 [readScreen] 与 [openApp] 前面：它同时带着「打开」和「读屏」两半，
+     * 先被读屏认领就会只读我们自己的页面，先被打开应用认领就会把后半句丢掉。
+     * 应用名交给 `system/open_and_read` 去匹配（它内部调打开应用服务校验）。
+     */
+    private fun openThenRead(text: String): Hit? {
+        // 「怎么打开读屏权限」是在问方法，不是让打开应用再读。
+        // 注意不能沿用 READ_SCREEN_SKIP：「设置」在这里可能是要打开的应用名
+        if (OPEN_READ_SKIP.any { text.contains(it) }) return null
+        val wantsRead = READ_SCREEN_ASKS.any { it.containsMatchIn(text) } || text.contains("读屏")
+        if (!wantsRead) return null
+        val m = OPEN_READ.find(text) ?: return null
+        val app = m.groupValues[1].trim()
+            .removeSuffix("这个应用").removeSuffix("应用").removeSuffix("的页面").removeSuffix("页面").trim()
+        if (app.isEmpty() || app.length > 10) return null
+        return Hit("system/open_and_read", BusArgs.of("name" to app))
     }
 
     /**
@@ -1015,6 +1038,14 @@ object LocalNlu {
         ),
         Regex("(屏幕|页面|这上面|这页|界面)(上|里|中)?.{0,8}(读|念)(一下|出来|一遍|给我|给我听)")
     )
+
+    /** 「打开/启动 X，然后/再/顺便 读…」：只取应用名，后半句交给读屏服务 */
+    private val OPEN_READ = Regex(
+        "(?:打开|启动|进入)\\s*([^，,。\\s]{1,10}?)(?=然后|接着|顺便|并且|再|，|,|\\s|的|读|念|看看|看一下|告诉我|说说|$)"
+    )
+
+    /** 两步工序里明显是在问方法、讲权限的说法，不认领 */
+    private val OPEN_READ_SKIP = listOf("怎么", "如何", "权限", "服务", "能力", "阅读模式")
 
     /** 句子里出现这些词时，「屏幕 / 读 / 念」说的是别的东西，不认领 */
     private val READ_SCREEN_SKIP = listOf(
