@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="white">#FFFFFFFF</color>
+    <color name="brand_primary">#2F6FED</color>
+    <color name="brand_primary_dark">#1E4FBF</color>
+    <color name="bg_app">#F5F6F8</color>
+    <color name="surface">#FFFFFFFF</color>
+    <color name="text_primary">#1B1F24</color>
+    <color name="text_secondary">#6B7280</color>
+    <color name="input_bg">#F1F3F5</color>
+    <color name="stroke">#E5E8EC</color>
+    <color name="ic_launcher_background">#6FD6F2</color>
+    <color name="chip_bg">#EAF1FE</color>
+    <color name="online_green">#22A06B</color>
+</resources>
