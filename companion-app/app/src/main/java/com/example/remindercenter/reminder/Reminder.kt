@@ -50,10 +50,11 @@ data class Reminder(
         }
     }
 
-    /** 状态：等触发 / 已触发 / 已取消 */
+    /** 状态：待触发 / 已触发 / 已完成（点通知上的「知道了」）/ 已取消 */
     enum class Status(val code: String) {
         PENDING("pending"),
         TRIGGERED("triggered"),
+        DONE("done"),
         CANCELED("canceled");
 
         companion object {

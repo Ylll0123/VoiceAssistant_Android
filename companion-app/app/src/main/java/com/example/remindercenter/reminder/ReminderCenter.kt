@@ -16,15 +16,17 @@ import java.time.ZoneId
  *          ┌────────┐   fire(一次性)   ┌───────────┐
  *          │pending │ ───────────────▶│ triggered │
  *          └────────┘                  └───────────┘
- *              │  ▲
- *     cancel   │  │ fire(每天/每周) + 计算下一次
- *              ▼  │
+ *            │   ▲  │  complete(知道了)   │
+ *            │   │  └──────────────────▶┌──────┐
+ *   cancel   │   │ fire(每天/每周)+下一次 │ done │
+ *            ▼   │                       └──────┘
  *        ┌──────────┐
  *        │ canceled │
  *        └──────────┘
  * ```
- * 「已触发」不删行而是留状态，是为了让「刚才那条提醒」这种话还有据可查；
- * 表会靠 [ReminderRepository.pruneTriggered] 定期修剪，不会无限长。
+ * 「已触发 / 已完成 / 已取消」都不删行而是留状态，是为了让「刚才那条」
+ * 有据可查、界面上的「最近完成」有内容；表会靠
+ * [ReminderRepository.pruneTriggered] 定期修剪，不会无限长。
  *
  * ## 为什么到点后要重排而不是重算
  * 「每天 8 点」在触发的那一瞬间就把下一次算好、排进 AlarmManager。
@@ -76,6 +78,15 @@ class ReminderCenter(
     }
 
     @Synchronized
+    override fun updateContent(id: Int, content: String, repeat: Reminder.Repeat): Reminder? {
+        val current = find(id) ?: return null
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return null
+        val updated = current.copy(content = trimmed, repeat = repeat)
+        return if (repo.update(updated)) updated else null
+    }
+
+    @Synchronized
     override fun snooze(id: Int, minutes: Long): Reminder? {
         val current = find(id) ?: return null
         // 从「原时间」往后挪；原时间已经过去（通知刚响过）才从现在算
@@ -107,11 +118,43 @@ class ReminderCenter(
         return pending.size
     }
 
+    /**
+     * 用户点了通知上的「知道了」：这条提醒算完成，不再响。
+     *
+     * 和 [cancel] 的区别只在历史里的写法：完成是「做完了」，取消是「不做了」，
+     * 两者都会撤掉闹钟与通知。
+     */
+    @Synchronized
+    fun complete(id: Int): Boolean {
+        val current = find(id) ?: return false
+        repo.update(current.copy(status = Reminder.Status.DONE))
+        runCatching { cancelAlarm(id) }
+        return true
+    }
+
     /** 还没到点的提醒；没时间的排最后（它们本来就不会响） */
     @Synchronized
     override fun list(): List<Reminder> = repo.all()
         .filter { it.status == Reminder.Status.PENDING }
         .sortedWith(compareBy({ it.triggerAt == 0L }, { it.triggerAt }, { it.id }))
+
+    /** 最近有过结果的提醒（已触发 / 已完成 / 已取消），新的在前，最多 [limit] 条 */
+    @Synchronized
+    fun history(limit: Int = 5): List<Reminder> = repo.all()
+        .filter { it.status != Reminder.Status.PENDING }
+        .sortedWith(compareByDescending<Reminder> { maxOf(it.triggerAt, it.createdAt) }.thenByDescending { it.id })
+        .take(limit)
+
+    /** 清掉「最近完成」里的历史记录（动的是已结束的记录，待触发的提醒不受影响） */
+    @Synchronized
+    fun clearHistory(): Int {
+        val finished = repo.all().filter { it.status != Reminder.Status.PENDING }
+        for (item in finished) {
+            repo.delete(item.id)
+            runCatching { cancelAlarm(item.id) }
+        }
+        return finished.size
+    }
 
     // ------------------------------------------------------------------ 到点
 

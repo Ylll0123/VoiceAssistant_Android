@@ -33,7 +33,18 @@ import com.example.remindercenter.MainActivity
  */
 object ReminderAlarm {
 
-    const val CHANNEL_ID = "reminder"
+    /**
+     * 通知渠道：只震动、不响铃。
+     *
+     * 渠道的声音/震动设置创建后不能再改，所以改用新 id `reminder_vibrate`，
+     * 并在 [ensureChannel] 里顺手把旧渠道 `reminder` 删掉；
+     * 老用户覆盖安装后也会切到震动模式。
+     */
+    const val CHANNEL_ID = "reminder_vibrate"
+    private const val CHANNEL_ID_LEGACY = "reminder"
+
+    /** 震动节奏：停 0.35 秒、震 0.35 秒、停 0.18 秒、再震 0.35 秒 */
+    private val VIBRATION_PATTERN = longArrayOf(0L, 350L, 180L, 350L)
 
     private const val ACTION_FIRE = "com.example.remindercenter.REMINDER_FIRE"
     private const val ACTION_DISMISS = "com.example.remindercenter.REMINDER_DISMISS"
@@ -50,16 +61,23 @@ object ReminderAlarm {
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            context.getString(R.string.notify_channel_reminder),
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = context.getString(R.string.notify_channel_reminder_desc)
-            enableVibration(true)
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notify_channel_reminder),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.notify_channel_reminder_desc)
+                // 只用震动：静音 + 自定义震动节奏（高优先级仍会弹出横幅）
+                setSound(null, null)
+                enableVibration(true)
+                vibrationPattern = VIBRATION_PATTERN
+                enableLights(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            manager.createNotificationChannel(channel)
         }
-        manager.createNotificationChannel(channel)
+        runCatching { manager.deleteNotificationChannel(CHANNEL_ID_LEGACY) }
     }
 
     // ------------------------------------------------------------------ 闹钟
@@ -233,12 +251,21 @@ class ReminderReceiver : BroadcastReceiver() {
 
             "com.example.remindercenter.REMINDER_SNOOZE" -> {
                 context.getSystemService(NotificationManager::class.java)?.cancel(id)
-                runCatching { center?.snooze(id, ReminderAlarm.SNOOZE_MINUTES) }
+                val updated = runCatching { center?.snooze(id, ReminderAlarm.SNOOZE_MINUTES) }.getOrNull()
+                if (updated != null) {
+                    // 通知栏盖着界面时 onResume 不会触发，主动通知界面重画列表
+                    AssistantBus.publish(
+                        ReminderChanged(id, text, ReminderChanged.Reason.SNOOZED, updated.triggerAt)
+                    )
+                }
             }
 
             "com.example.remindercenter.REMINDER_DISMISS" -> {
                 context.getSystemService(NotificationManager::class.java)?.cancel(id)
-                runCatching { center?.cancel(id) }
+                val done = runCatching { center?.complete(id) }.getOrNull() == true
+                if (done) {
+                    AssistantBus.publish(ReminderChanged(id, text, ReminderChanged.Reason.DONE))
+                }
             }
         }
     }

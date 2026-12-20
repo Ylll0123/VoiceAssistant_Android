@@ -111,11 +111,17 @@ class ReminderDb(context: Context) : ReminderRepository {
         runCatching { helper.writableDatabase.delete(TABLE, null, null) }
     }
 
+    /** 清掉 [before] 之前已有结果的记录（已触发 / 已完成 / 已取消），避免表无限长 */
     override fun pruneTriggered(before: Long): Int = runCatching {
         helper.writableDatabase.delete(
             TABLE,
-            "$COL_STATUS = ? AND $COL_TRIGGER_AT < ?",
-            arrayOf(Reminder.Status.TRIGGERED.code, before.toString())
+            "$COL_STATUS IN (?, ?, ?) AND $COL_TRIGGER_AT < ?",
+            arrayOf(
+                Reminder.Status.TRIGGERED.code,
+                Reminder.Status.DONE.code,
+                Reminder.Status.CANCELED.code,
+                before.toString()
+            )
         )
     }.getOrDefault(0)
 

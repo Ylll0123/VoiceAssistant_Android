@@ -1,7 +1,7 @@
 package com.example.remindercenter.reminder
 
 /**
- * 对话模块眼中的「提醒中心」。**只有这六个动作**。
+ * 对话/界面模块眼中的「提醒中心」。**只有这七个动作**。
  *
  * 为什么要有这层接口：对话管理器的职责是「理解用户要什么」，
  * 至于提醒存在哪、怎么排闹钟、要不要发通知，它一概不该知道。
@@ -20,6 +20,9 @@ interface ReminderPort {
 
     /** 改时间（指代消解的落点：知道 id 就能改） */
     fun updateTime(id: Int, at: Long): Reminder?
+
+    /** 改内容与重复规则，时间与闹钟不动 */
+    fun updateContent(id: Int, content: String, repeat: Reminder.Repeat): Reminder?
 
     /** 稍后再提醒：从原时间（已过期则从现在）往后挪 N 分钟 */
     fun snooze(id: Int, minutes: Long): Reminder?

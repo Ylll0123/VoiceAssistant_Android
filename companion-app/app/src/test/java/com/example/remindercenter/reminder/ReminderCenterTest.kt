@@ -192,4 +192,82 @@ class ReminderCenterTest {
         assertTrue(center.cancel(added.id))
         assertTrue(center.list().isEmpty())
     }
+
+    @Test
+    fun `编辑内容和重复规则不用重排闹钟`() {
+        val created = center.create("交报告", now + 60_000L)
+        val before = scheduled.size
+
+        val updated = center.updateContent(created.id, "  交给老师  ", Reminder.Repeat.DAILY)
+
+        assertEquals("交给老师", updated?.content)
+        assertEquals(Reminder.Repeat.DAILY, updated?.repeat)
+        assertEquals("时间不动", created.triggerAt, updated?.triggerAt ?: 0L)
+        assertEquals("只是改字，不用重新排闹钟", before, scheduled.size)
+        assertNull("空内容不接受", center.updateContent(created.id, "   ", Reminder.Repeat.NONE))
+        assertNull("不存在的 id 返回 null", center.updateContent(9999, "随便", Reminder.Repeat.NONE))
+    }
+
+    @Test
+    fun `点知道了之后变成已完成且不再响`() {
+        val created = center.create("交报告", now + 60_000L)
+
+        assertTrue(center.complete(created.id))
+
+        assertTrue("已完成的不再出现在待触发列表", center.list().isEmpty())
+        assertEquals(Reminder.Status.DONE, repo.all().single { it.id == created.id }.status)
+        assertTrue("闹钟和通知都要撤掉", canceled.contains(created.id))
+        assertFalse(center.complete(9999))
+    }
+
+    @Test
+    fun `稍后提醒会把提醒放回待触发列表`() {
+        val created = center.create("交报告", now + 60_000L)
+        now += 61_000L
+        center.fire(created.id)
+        assertTrue("一次性提醒响过后先离开待触发列表", center.list().isEmpty())
+
+        val snoozed = center.snooze(created.id, 10)
+
+        assertEquals("点完稍后提醒必须回到待触发列表", listOf(created.id), center.list().map { it.id })
+        assertEquals(now + 10 * 60_000L, snoozed?.triggerAt ?: 0L)
+        assertEquals(Reminder.Status.PENDING, center.list().single().status)
+        assertTrue("要重新排闹钟", scheduled.count { it == created.id } >= 2)
+    }
+
+    @Test
+    fun `最近完成列出有结果的提醒且新的在前`() {
+        val fired = center.create("一", now - 120_000L)
+        center.fire(fired.id)
+        val done = center.create("二", now + 60_000L)
+        center.complete(done.id)
+        val canceled = center.create("三", now + 120_000L)
+        center.cancel(canceled.id)
+        center.create("还在等", now + 180_000L)
+
+        val history = center.history()
+
+        assertEquals(listOf("三", "二", "一"), history.map { it.content })
+        assertEquals(
+            listOf(Reminder.Status.CANCELED, Reminder.Status.DONE, Reminder.Status.TRIGGERED),
+            history.map { it.status }
+        )
+        assertEquals("limit 生效", 2, center.history(2).size)
+        assertTrue("待触发的不进最近完成", history.none { it.content == "还在等" })
+    }
+
+    @Test
+    fun `清空记录只清有结果的提醒，不动待触发`() {
+        val fired = center.create("一", now - 120_000L)
+        center.fire(fired.id)
+        val canceled = center.create("二", now + 60_000L)
+        center.cancel(canceled.id)
+        val pending = center.create("还在等", now + 180_000L)
+
+        assertEquals(2, center.clearHistory())
+
+        assertEquals(listOf(pending.id), repo.all().map { it.id })
+        assertEquals(1, center.list().size)
+        assertTrue(center.history().isEmpty())
+    }
 }
