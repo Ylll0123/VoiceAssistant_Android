@@ -9,7 +9,7 @@
     <color name="text_secondary">#6B7280</color>
     <color name="input_bg">#F1F3F5</color>
     <color name="stroke">#E5E8EC</color>
-    <color name="ic_launcher_background">#6FD6F2</color>
+    <color name="ic_launcher_background">#FF8A3D</color>
     <color name="chip_bg">#EAF1FE</color>
     <color name="online_green">#22A06B</color>
 </resources>
